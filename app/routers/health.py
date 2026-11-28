@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import health
 from app.database import get_db
 from app.dependencies import require_login
-from app.models import Metric
+from app.models import Machine, Metric
 
 router = APIRouter(prefix="/api/health", tags=["health"])
 
@@ -49,6 +49,10 @@ def health_status(db: Session = Depends(get_db), _user=Depends(require_login)):
     machines = metrics_live(db=db, _user=True)
     limits = health.thresholds(db)
     averages = _averages(db)
+    from app.miner_warnings import default_token_warnings, summary as warning_summary
+
+    machine_ids = {row.uuid: row.id for row in db.query(Machine).all()}
+    token_warnings = default_token_warnings(db, list(machine_ids.values()))
     rows = []
     for machine in machines:
         state = health.evaluate(machine, averages.get(machine.get("uuid"), {}), limits)
@@ -70,6 +74,12 @@ def health_status(db: Session = Depends(get_db), _user=Depends(require_login)):
                 "firmware": (machine.get("asic") or {}).get("firmware") or "",
                 "nominal_pct": (machine.get("asic") or {}).get("nominal_pct"),
                 "power_source": machine.get("power_source") or "",
+                # Token par défaut sans profil de mineur utilisable : visible
+                # dans la santé, pas seulement dans la page Machines.
+                "default_token_warnings": token_warnings.get(machine_ids.get(machine.get("uuid"), 0), []),
+                "default_token_warning": warning_summary(
+                    token_warnings.get(machine_ids.get(machine.get("uuid"), 0), [])
+                ),
             }
         )
     totals = {

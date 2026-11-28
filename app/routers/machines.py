@@ -82,6 +82,9 @@ def list_machines(db: Session = Depends(get_db), _user=Depends(require_login)):
     machines = db.query(Machine).filter(Machine.enabled != False).all()
     out = []
     from app.devices import filter_external_miners
+    from app.miner_warnings import default_token_warnings, summary as warning_summary
+
+    token_warnings = default_token_warnings(db, [machine.id for machine in machines])
 
     for machine in machines:
         data = _mask_secret(machine)
@@ -100,6 +103,11 @@ def list_machines(db: Session = Depends(get_db), _user=Depends(require_login)):
         data["pilotage"] = pilotage.label(db, machine)
         data["pilotable"] = not pilotage.is_asic(machine)
         data["machine_kind"] = machine.machine_kind or "host"
+        # Un device à token par défaut sans profil installé ne mine pas : la
+        # ligne Machines doit le montrer au lieu de rester silencieuse.
+        items = token_warnings.get(machine.id, [])
+        data["default_token_warnings"] = items
+        data["default_token_warning"] = warning_summary(items)
         out.append(data)
     return out
 

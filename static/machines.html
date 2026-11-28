@@ -738,7 +738,7 @@ const loadMachines=async()=>{
     const authLabel={password:'Mdp',fossor_key:'Clé Fossor',provision:'Préparation',provision_pending:'À préparer'}[m.auth_type]||m.auth_type;
     const isHiveos=(m.os_kind==='hiveos'||m.os_kind_detected==='hiveos');
     return `<tr>
-      <td><b>${m.name}</b>${(LIVE[m.uuid]&&(LIVE[m.uuid].wall_power_w||LIVE[m.uuid].total_power_w))?`<div class="mono" style="font-size:10px">${Math.round(LIVE[m.uuid].wall_power_w||LIVE[m.uuid].total_power_w)} W à la prise${LIVE[m.uuid].worst_psu_load_pct?' · PSU '+LIVE[m.uuid].worst_psu_load_pct+' %':''}</div>`:''}</td>
+      <td><b>${m.name}</b>${(LIVE[m.uuid]&&(LIVE[m.uuid].wall_power_w||LIVE[m.uuid].total_power_w))?`<div class="mono" style="font-size:10px">${Math.round(LIVE[m.uuid].wall_power_w||LIVE[m.uuid].total_power_w)} W à la prise${LIVE[m.uuid].worst_psu_load_pct?' · PSU '+LIVE[m.uuid].worst_psu_load_pct+' %':''}</div>`:''}${m.default_token_warning?`<div class="miner-alert" data-default-token-warning="1">⚠️ ${wdEsc(m.default_token_warning)}</div>`:''}</td>
       <td class="mono">${m.host}</td>
       <td>${m.ssh_port}</td>
       <td>${m.ssh_user}</td>

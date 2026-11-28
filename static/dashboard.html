@@ -148,6 +148,9 @@ function asicMeta(machine) {
 function pill(machine) {
   const href = "/followup?machine=" + encodeURIComponent(machine.uuid || "");
   const reason = machine.reason ? '<div class="reason">' + esc(machine.reason) + "</div>" : "";
+  const tokenWarn = machine.default_token_warning
+    ? '<div class="reason" data-default-token-warning="1">⚠️ ' + esc(machine.default_token_warning) + "</div>"
+    : "";
   // Un ASIC n'a aucun device : le détail de la carte est son modèle et son
   // firmware, jamais « 0 device(s) » (2026.11.008).
   const isAsic = (machine.kind || "") === "asic" || !!machine.asic;
@@ -161,7 +164,7 @@ function pill(machine) {
     '<span class="dot"></span><div><div class="name">' + esc(machine.name) + "</div>" +
     '<div class="meta">' + (machine.online ? "en ligne" : "hors ligne") + " · " +
     fmtHs(machine.total_hashrate_hs) + " · " + power +
-    " · " + detail + "</div>" + reason + "</div>" +
+    " · " + detail + "</div>" + reason + tokenWarn + "</div>" +
     '<span class="go">Suivi →</span></a>';
 }
 
