@@ -90,6 +90,21 @@ td{padding:8px 6px;border-bottom:1px solid #232b37;vertical-align:top}
   </div>
 </div>
 
+<div class="modal" id="dupModal">
+  <div class="modal-box">
+    <h2>Dupliquer le profil</h2>
+    <div class="sub" id="dupSource"></div>
+    <div class="field"><label>Machine cible</label><select id="dupMachine"></select></div>
+    <div class="field"><label>Nom de la copie</label><input id="dupName"></div>
+    <div class="help">Le worker et le nom du service sont recalculés pour la machine cible. Aucune installation ni aucun lancement automatique.</div>
+    <div class="actions">
+      <button class="btn" id="dupBtn">Dupliquer</button>
+      <button class="btn outline" id="dupCancel">Annuler</button>
+      <span id="dupErr" style="color:var(--red);font-size:12px"></span>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="modal">
   <div class="modal-box">
     <h2 id="modalTitle">Nouveau profil</h2>
@@ -172,7 +187,7 @@ const rows=()=>{
     <td>${p.execution_mode}</td>
     <td class="mono">${p.binary_path}<br>${p.sha256.slice(0,12)}…</td>
     <td>${p.id===DEFAULT_ID?'<span class="chip on">défaut</span>':`<button class="btn sm outline" onclick="setDefault(${p.id})">Définir</button>`}</td>
-    <td><button class="btn sm outline" onclick="edit(${p.id})">✏️</button> <button class="btn sm danger" onclick="del(${p.id},'${p.name.replace(/'/g,"\\'")}')">🗑️</button></td>
+    <td><button class="btn sm outline" onclick="edit(${p.id})">✏️</button> <button class="btn sm outline" onclick="duplicate(${p.id})" title="Dupliquer ce profil vers une autre machine (sans installation ni lancement)">📄</button> <button class="btn sm danger" onclick="del(${p.id},'${p.name.replace(/'/g,"\\'")}')">🗑️</button></td>
   </tr>`).join('');
 };
 
@@ -222,6 +237,30 @@ const openForm=(p)=>{
 
 const edit=(id)=>{const p=PROFILES.find(x=>x.id===id);if(p)openForm(p);};
 
+let DUP=null;
+const duplicate=async(id)=>{
+  const p=PROFILES.find(x=>x.id===id);if(!p)return;
+  const r=await api('/api/machines');if(!r||!r.ok)return;
+  const machines=Array.isArray(r.data)?r.data:[];
+  if(!machines.length){toast('Aucune machine cible','err');return;}
+  DUP=p;
+  $('#dupSource').textContent=p.name+' — '+p.coin;
+  $('#dupMachine').innerHTML=machines.map(m=>`<option value="${m.id}">${m.name}</option>`).join('');
+  $('#dupName').value=p.name+' (copie)';
+  $('#dupErr').textContent='';
+  $('#dupModal').classList.add('open');
+};
+$('#dupCancel').onclick=()=>$('#dupModal').classList.remove('open');
+$('#dupBtn').onclick=async()=>{
+  if(!DUP)return;
+  const body={machine_id:parseInt($('#dupMachine').value,10),name:$('#dupName').value.trim()};
+  const r=await api('/api/miner/profiles/'+DUP.id+'/duplicate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r)return;
+  if(!r.ok){$('#dupErr').textContent=r.data.detail||'Duplication refusée';return;}
+  $('#dupModal').classList.remove('open');
+  toast('Copie créée : '+r.data.name);
+  await load();
+};
 $('#addBtn').onclick=()=>openForm(null);
 $('#cancelBtn').onclick=()=>$('#modal').classList.remove('open');
 $('#fSoftware').onchange=hint;$('#fVersion').oninput=hint;$('#fBinaryPath').oninput=hint;

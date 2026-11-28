@@ -247,6 +247,77 @@ def create_profile(data: dict, db: Session = Depends(get_db), _user=Depends(requ
     return profile_to_dict(profile)
 
 
+def _mask_wallet(wallet: str) -> str:
+    """Aperçu non réversible d'un wallet : jamais la valeur en clair."""
+    value = str(wallet or "")
+    return f"{value[:4]}…{value[-4:]}" if len(value) > 8 else "…"
+
+
+def _duplicate_dict(profile: MinerProfile) -> dict:
+    """Profil copié : le wallet reste masqué, même dans la réponse."""
+    data = profile_to_dict(profile)
+    data["wallet"] = _mask_wallet(profile.wallet)
+    data["wallet_masked"] = True
+    return data
+
+
+@router.post("/miner/profiles/{profile_id}/duplicate", status_code=201)
+def duplicate_profile(
+    profile_id: int, data: dict, db: Session = Depends(get_db), _user=Depends(require_login)
+):
+    """Copie un profil vers une autre machine — sans installation ni lancement.
+
+    Le worker et le nom du service systemd sont recalculés pour la machine
+    cible ; le wallet est copié en base mais n'apparaît jamais dans la réponse
+    ni dans le journal d'audit.
+    """
+    source = _get_profile(db, profile_id)
+    try:
+        machine_id = int(data.get("machine_id") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="machine_id invalide")
+    if not machine_id:
+        raise HTTPException(status_code=400, detail="Machine cible requise")
+    machine = db.query(Machine).filter(Machine.id == machine_id).first()
+    if machine is None:
+        raise HTTPException(status_code=404, detail="Machine cible introuvable")
+    name = str(data.get("name") or f"{source.name} (copie)").strip()
+    if not 1 <= len(name) <= 60:
+        raise HTTPException(status_code=400, detail="nom du profil : 1 à 60 caractères")
+    if db.query(MinerProfile).filter(MinerProfile.name == name).first():
+        raise HTTPException(status_code=400, detail="Un profil porte déjà ce nom — renommez la copie")
+    worker = str(data.get("worker") or M.worker_name(machine.name)).strip()
+    merged = {field: getattr(source, field) for field in PROFILE_FIELDS}
+    merged.update({"name": name, "worker": worker})
+    try:
+        clean = M.validate_profile(merged)
+    except M.ProfileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    profile = MinerProfile(
+        uuid=str(uuid_lib.uuid4()),
+        enabled=bool(data.get("enabled", source.enabled)),
+        **{key: clean[key] for key in PROFILE_FIELDS if key in clean and key != "enabled"},
+    )
+    db.add(profile)
+    db.commit()
+    db.refresh(profile)
+    service = M.unit_name({"name": profile.name})
+    # Aucune installation, aucun lancement : seule la ligne de profil est créée.
+    _audit(
+        db,
+        machine,
+        "miner-profile-duplicate",
+        "ok",
+        f"{profile.name} ← {source.name} (machine {machine.name}, service {service})",
+    )
+    result = _duplicate_dict(profile)
+    result["duplicate_of"] = source.id
+    result["machine_id"] = machine.id
+    result["worker"] = profile.worker
+    result["service"] = service
+    return result
+
+
 @router.post("/miner/profiles/{profile_id}/binary")
 async def upload_profile_binary(
     profile_id: int, data: dict, db: Session = Depends(get_db), user=Depends(require_login)
