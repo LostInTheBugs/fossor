@@ -292,6 +292,21 @@ def set_default(choice: DefaultChoice, db: Session = Depends(get_db), user=Depen
         stored[f"{kind}:{model}"] = ticker
         set_setting(db, DEFAULT_TOKENS_SETTING, stored)
         detail["model"] = model
+        # Portée « type » : la table by_model ne suffit pas — les devices déjà
+        # présents de ce modèle doivent porter le token tout de suite, sinon ils
+        # restent à null alors que l'écran affiche un défaut choisi.
+        coin_id = (catalogue.get(ticker) or {}).get("id")
+        updated = 0
+        if kind in KINDS and coin_id:
+            devices = (
+                db.query(Device)
+                .filter(Device.kind == kind, Device.model == model, Device.present.is_(True))  # noqa: E712
+                .all()
+            )
+            for device in devices:
+                device.default_token_id = int(coin_id)
+                updated += 1
+        detail["devices_updated"] = updated
     db.add(
         AuditLog(
             actor=user,
