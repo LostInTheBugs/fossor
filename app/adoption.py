@@ -735,6 +735,7 @@ def build_item(
     os_kind: str = "",
     proc: dict[str, Any] | None = None,
     units: Sequence[str] = (),
+    unit_files: dict[str, dict[str, str]] | None = None,
     wallet: dict[str, Any] | None = None,
     cli_ok: dict[str, bool] | None = None,
     scripts: dict[str, str] | None = None,
@@ -833,10 +834,39 @@ def build_item(
         blocked = "droits insuffisants : wallet.dat de " + str(miner.get("datadir") or "?") + " illisible sans sudo -n"
     elif solo and not wallet_present and not mining.get("address"):
         blocked = f"wallet.dat introuvable dans {datadir} : sauvegarde impossible"
+    existing_unit: dict[str, Any] | None = None
     if unit["name"] in set(units):
-        blocked = (
-            f"l'unité existante {unit['name']} serait arrêtée ou modifiée : adoption refusée"
-        )
+        facts = dict((unit_files or {}).get(unit["name"]) or {})
+        body = str(facts.get("body") or "")
+        same = _same_miner_unit(body, unit["content"])
+        existing_unit = {
+            "name": unit["name"],
+            "path": unit["path"],
+            "state": str(facts.get("state") or ""),
+            "active": str(facts.get("active") or ""),
+            "exec_start": _unit_field(body, "ExecStart"),
+            "user": _unit_field(body, "User"),
+            "origin": "essai Fossor antérieur (unité " + UNIT_PREFIX + "*)",
+            "resumable": bool(same),
+        }
+        if same:
+            existing_unit["reason"] = (
+                "unité Fossor existante au même ExecStart et au même compte : reprise à l'identique"
+            )
+            warnings.append(
+                f"unité Fossor existante {unit['name']} ({existing_unit['state'] or 'état inconnu'}, "
+                f"{existing_unit['active'] or 'activité inconnue'}) : reprise à l'identique — "
+                "elle sera réécrite puis redémarrée, sans second mineur en double."
+            )
+        else:
+            existing_unit["reason"] = (
+                "unité Fossor existante au contenu différent ou illisible : reprise manuelle requise"
+            )
+            blocked = (
+                f"l'unité existante {unit['name']} diffère de l'unité proposée "
+                f"(ExecStart actuel « {existing_unit['exec_start'] or 'illisible'} ») : adoption refusée — "
+                "la reprendre depuis l'écran Unités, ou la supprimer, avant de relancer le plan"
+            )
     if profile["version_source"] == "inconnue":
         warnings.append(
             "version non détectée : profil proposé en 0.0.0, à renseigner dans le profil avant activation."
@@ -880,6 +910,7 @@ def build_item(
         "api_port": miner.get("api_port"),
         "log": miner.get("log") or host.get("log") or "",
         "launcher": launcher,
+        "existing_unit": existing_unit,
         "solo": solo,
         "workers": int(mining.get("workers") or miner.get("workers") or 0),
         "external_mining_address": bool(solo and mining.get("address")),
@@ -1146,7 +1177,11 @@ def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
         },
         {
             "key": "unit",
-            "label": f"installation de l'unité sous le compte d'origine ({item.get('account')}), activation",
+            "label": (
+                f"reprise de l'unité existante {unit['name']} (réécriture à l'identique) et redémarrage"
+                if (item.get("existing_unit") or {}).get("resumable")
+                else f"installation de l'unité sous le compte d'origine ({item.get('account')}), activation"
+            ),
             "command": _sudo(
                 f"cat > {_sq(unit['path'])} <<'FOSSOR_UNIT'\n{unit['content']}FOSSOR_UNIT\n"
                 f"systemctl daemon-reload && systemctl enable --now {_sq(unit['name'])}"
@@ -1241,7 +1276,11 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
         },
         {
             "key": "unit",
-            "label": f"unité identique à la commande d'origine, compte d'origine ({item.get('account')}), même datadir",
+            "label": (
+                f"reprise de l'unité existante {unit['name']} (réécriture à l'identique) et redémarrage"
+                if (item.get("existing_unit") or {}).get("resumable")
+                else f"unité identique à la commande d'origine, compte d'origine ({item.get('account')}), même datadir"
+            ),
             "command": _sudo(
                 unit_command
                 + f"systemctl daemon-reload && systemctl enable --now {enable}"
@@ -1470,6 +1509,69 @@ PROBE_PS = "ps -eo user:20,pid,ppid,pcpu,etimes,args --no-headers"
 PROBE_UNITS = "systemctl list-unit-files 'fossor-miner-*' --no-legend --no-pager 2>/dev/null || true"
 
 
+def _unit_command(units: Sequence[str]) -> str:
+    """État et contenu des unités fossor-* déjà présentes (lecture seule)."""
+    lines: list[str] = []
+    for raw in units:
+        name = re.sub(r"[^A-Za-z0-9_.@-]", "", str(raw or ""))
+        if not name.startswith(UNIT_PREFIX):
+            continue
+        lines += [
+            "echo " + _sq("UNITFILE " + name),
+            f"systemctl show -p UnitFileState -p ActiveState --value {_sq(name)} 2>/dev/null",
+            f"sudo -n cat {_sq('/etc/systemd/system/' + name)} 2>/dev/null || cat {_sq('/etc/systemd/system/' + name)} 2>/dev/null || true",
+            "echo EOFILE",
+        ]
+    if not lines:
+        return ""
+    return "sh -c " + _sq("\n".join(lines))
+
+
+def parse_unit_files(text: str) -> dict[str, dict[str, str]]:
+    """``UNITFILE n`` puis UnitFileState, ActiveState, contenu jusqu'à EOFILE."""
+    out: dict[str, dict[str, str]] = {}
+    name = ""
+    body: list[str] = []
+    state: list[str] = []
+    for raw in (text or "").splitlines():
+        if raw.startswith("UNITFILE "):
+            name, body, state = raw.split(None, 1)[1].strip(), [], []
+            out[name] = {"state": "", "active": "", "body": ""}
+            continue
+        if not name:
+            continue
+        if raw == "EOFILE":
+            out[name]["body"] = "\n".join(body)
+            if state:
+                out[name]["state"] = state[0]
+            if len(state) > 1:
+                out[name]["active"] = state[1]
+            name = ""
+            continue
+        stripped = raw.strip()
+        if not body and stripped and "=" not in stripped and len(state) < 2:
+            state.append(stripped)
+            continue
+        body.append(raw)
+    return out
+
+
+def _unit_field(body: str, field: str) -> str:
+    prefix = field + "="
+    for line in (body or "").splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):].strip()
+    return ""
+
+
+def _same_miner_unit(body: str, content: str) -> bool:
+    """Même mineur : même argv absolu et même compte, le reste étant réécrit."""
+    mine, theirs = _unit_field(content, "ExecStart"), _unit_field(body, "ExecStart")
+    if not mine or not theirs or " ".join(mine.split()) != " ".join(theirs.split()):
+        return False
+    return _unit_field(body, "User") == _unit_field(content, "User")
+
+
 def _proc_command(pids: Sequence[str]) -> str:
     lines: list[str] = ['if sudo -n true 2>/dev/null; then echo "SUDO ok"; else echo "SUDO denied"; fi']
     for pid in pids:
@@ -1564,6 +1666,10 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
     _status, screens, _err = await runner("screen -ls 2>/dev/null || true")
     _status, units_text, _err = await runner(PROBE_UNITS)
     units = [line.split()[0] for line in (units_text or "").splitlines() if line.strip()]
+    unit_files: dict[str, dict[str, str]] = {}
+    if units:
+        _s, unit_text, _e = await runner(_unit_command(units))
+        unit_files = parse_unit_files(unit_text)
 
     rows = parse_ps_tree(ps_text)
     by_pid = {str(row.get("pid")): row for row in rows}
@@ -1704,6 +1810,7 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "tree": parse_ps_tree(ps_text),
         "screens": parse_screens(screens),
         "units": units,
+        "unit_files": unit_files,
         "crontabs": crontabs,
         "crontabs_ok": crontabs_ok,
         "proc": proc,
@@ -1784,12 +1891,15 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             os_kind=str(getattr(machine, "os_kind", "") or ""),
             proc=facts,
             units=host["units"],
+            unit_files=host["unit_files"],
             wallet=host["wallets"].get(wallet_path) if wallet_path else None,
             cli_ok=host["cli_ok"],
             scripts=host["scripts"],
         )
         conflict = touches_existing_unit(list(steps_for(item)) + list(rollback_for(item)), host["units"])
-        if conflict and item["adoptable"]:
+        own = str((item.get("_unit") or {}).get("name") or "")
+        resumed = bool((item.get("existing_unit") or {}).get("resumable"))
+        if conflict and item["adoptable"] and not (resumed and conflict == own):
             item["adoptable"] = False
             item["blocked_reason"] = (
                 f"le plan toucherait l'unité existante {conflict} : adoption refusée"

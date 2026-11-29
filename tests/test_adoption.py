@@ -340,14 +340,16 @@ async def test_wallet_absent_bloque_le_noeud():
 # Garde-fou : unité fossor-miner-* existante
 # --------------------------------------------------------------------------- #
 @pytest.mark.asyncio
-async def test_unite_existante_de_meme_nom_refusee():
+async def test_unite_existante_sans_contenu_lisible_refusee():
     plan, _ = await _plan()
     wam = named(plan, "wam-miner")
     existing = wam["unit"]["name"] + " enabled\n"
     plan2, _ = await _plan(units=existing)
     wam2 = named(plan2, "wam-miner")
     assert wam2["adoptable"] is False
-    assert "serait arrêtée ou modifiée" in wam2["blocked_reason"]
+    assert wam2["existing_unit"]["resumable"] is False
+    assert "diffère de l'unité proposée" in wam2["blocked_reason"]
+    assert "illisible" in wam2["blocked_reason"]
 
 
 def test_toute_etape_touchant_une_unite_existante_refuse_l_adoption():
