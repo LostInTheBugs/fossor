@@ -912,6 +912,18 @@ def build_item(
     # Le compte d'origine pilote l'unité ; fossor n'intervient que par sudo.
     unit_user = account
     workdir = datadir if solo else (cwd if cwd.startswith("/") else (binary.rsplit("/", 1)[0] if "/" in binary else "/"))
+    # Même choix que les profils GPU : un mineur de pool adopté est installé
+    # sous /opt/fossor/miners par pool_steps, et l'unité lance CE fichier, pas
+    # le binaire d'origine.  Le collecteur ne reconnaît que les chemins Fossor
+    # (is_fossor_process, _binary_markers) : sans cela le processus reste
+    # « mineur externe » et l'installation enregistrée ne décrit pas ce qui
+    # tourne (constat prod 2026.11.043).
+    installed_binary = ""
+    if not solo and binary:
+        installed_binary = (
+            f"{INSTALL_ROOT}/{profile['software']}/{profile['version']}/"
+            + binary.rsplit("/", 1)[-1]
+        )
     # La commande réelle du démon vient du script lu (bigcoin-start.sh), pas
     # d'une supposition : c'est elle que l'unité Fossor reprend.
     unit_argv = list(mining.get("daemon_argv") or argv)
@@ -921,6 +933,8 @@ def build_item(
         # Type=forking + PIDFile serait l'autre option, mais le PIDFile du
         # datadir n'existe qu'après le fork et un démon mort le laisse périmé.
         unit_argv = [token for token in unit_argv if token not in ("-daemon", "--daemon")]
+    elif installed_binary and unit_argv:
+        unit_argv[0] = installed_binary
     unit = unit_for(profile, unit_argv, user=unit_user, cwd=workdir)
     # Revue : l'unité montrée à l'opérateur ne contient jamais le mot de passe,
     # mais garde le chemin absolu du binaire réel.
@@ -930,8 +944,8 @@ def build_item(
         else mask_args(" ".join(str(token) for token in unit_argv))
     )
     review_argv = review_source.split()
-    if review_argv and binary:
-        review_argv[0] = binary
+    if review_argv and (installed_binary or binary):
+        review_argv[0] = installed_binary or binary
     unit_review = unit_for(profile, review_argv, user=unit_user, cwd=workdir)
     mine_unit = None
     if solo and mining.get("mining_command") and mining.get("daemon_argv"):

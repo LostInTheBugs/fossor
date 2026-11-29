@@ -515,13 +515,9 @@ def mark_external_devices(db: Session, machine: Machine, entries: list[dict[str,
     for entry in rows:
         kind = str(entry.get("kind") or "gpu")
         cpu_entry = kind in ("cpu", "solo")
-        if hiveos:
-            # Le flight sheet ne couvre que les GPU : `miner stop/start` les
-            # libère.  Un mineur CPU (wam-miner, nœud) reste hors Fossor.
-            targets = [d for d in devices if d.kind == "cpu"] if cpu_entry else gpus(entry)
-            for device in targets:
-                claim(device, OCCUPIED_EXTERNAL if cpu_entry else OCCUPIED_HIVEOS)
-            continue
+        # Une unité lancée par Fossor reste Fossor, y compris sur HiveOS : le
+        # flight sheet ne couvre que les GPU, et un mineur CPU sous
+        # fossor-miner-* ne doit jamais redevenir « externe » (2026.11.043).
         if is_fossor_process(entry):
             profile = profile_for_entry(db, machine, entry)
             if profile is not None:
@@ -543,6 +539,13 @@ def mark_external_devices(db: Session, machine: Machine, entries: list[dict[str,
                     OCCUPIED_FOSSOR_CAMPAIGN if campaign_id else OCCUPIED_FOSSOR_DEFAULT,
                     campaign_id,
                 )
+            continue
+        if hiveos:
+            # Le flight sheet ne couvre que les GPU : `miner stop/start` les
+            # libère.  Un mineur CPU hors Fossor reste hors Fossor.
+            targets = [d for d in devices if d.kind == "cpu"] if cpu_entry else gpus(entry)
+            for device in targets:
+                claim(device, OCCUPIED_EXTERNAL if cpu_entry else OCCUPIED_HIVEOS)
             continue
         targets = [d for d in devices if d.kind == "cpu"] if cpu_entry else gpus(entry)
         for device in targets:
