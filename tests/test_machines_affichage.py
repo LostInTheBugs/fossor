@@ -9,11 +9,47 @@ from app.psu import compute_power
 HTML = (Path(__file__).resolve().parents[1] / "static" / "machines.html").read_text(encoding="utf-8")
 
 
+def _litteral_gabarit(texte: str, debut: int) -> str:
+    """Contenu du littéral `...` qui commence à ``debut`` (gère les ${...} imbriqués)."""
+    assert texte[debut] == "`", texte[debut : debut + 20]
+    i, profondeur = debut + 1, 0
+    while i < len(texte):
+        c = texte[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "`" and profondeur == 0:
+            return texte[debut + 1 : i]
+        if texte.startswith("${", i):
+            profondeur += 1
+            i += 2
+            continue
+        if c == "}" and profondeur:
+            profondeur -= 1
+        i += 1
+    raise AssertionError("littéral gabarit non terminé")
+
+
+def _branche_asic() -> str:
+    """Branche vraie du ternaire qui rend les boutons d'une ligne ASIC.
+
+    Ancrage stable : le marqueur ``machine_kind==='asic'?`` puis le littéral
+    gabarit qui le suit — jamais une sous-chaîne du HTML recopiée à la main.
+    """
+    ancre = "${m.machine_kind==='asic'?`"
+    position = -1
+    while True:
+        position = HTML.find(ancre, position + 1)
+        assert position >= 0, "branche ASIC introuvable"
+        branche = _litteral_gabarit(HTML, position + len(ancre) - 1)
+        if "Watchdog" in branche:
+            return branche
+
+
 def test_asic_sans_preparation_ni_mineur_ni_benchmark():
     """Un ASIC garde Watchdog, Pilotage, Modifier et Supprimer — rien d'autre."""
-    start = HTML.index("${m.machine_kind==='asic'?`<button class=\"btn sm outline\" onclick=\"document.getElementById('mtabWatchdog-")
-    end = HTML.index("`}`", start)
-    branch = HTML[start:end]
+    branche = _branche_asic()
+    assert "Watchdog" in branche
     for interdit in (
         "detectMachine",
         "openMiner",
@@ -23,8 +59,7 @@ def test_asic_sans_preparation_ni_mineur_ni_benchmark():
         "Détecter le matériel",
         "Préparation requise",
     ):
-        assert interdit not in branch
-    assert "Watchdog" in branch
+        assert interdit not in branche
     # Pilotage (simChip) et suppression restent dans la ligne Machines.
     assert "simChip(m)" in HTML
     assert "deleteMachine(${m.id}" in HTML
@@ -55,9 +90,12 @@ def _dell(psu_gpu1: int) -> dict:
 def test_resume_puissance_lit_les_champs_de_health_power():
     """Le résumé affiche wall_power_w / worst_load_pct de /api/health/power.
 
-    Cause de l'écart constaté : la 5060 Ti encore sur la PSU 1 par défaut
-    donnait 525,0 W et 104,9 % (262,3 W DC sur 250 W), alors que la même
-    machine, GPU sur la PSU 2, donne 491,3 W et 39,6 %.
+    Cause de l'écart constaté : l'ancien résumé lisait LIVE[m.uuid].wall_power_w
+    et LIVE[m.uuid].worst_psu_load_pct, remplis par /api/metrics/live avec
+    exactement les mêmes champs de compute_power (metrics.py). La 5060 Ti de la
+    Dell était encore affectée à la PSU 1 de 250 W (défaut, aucune
+    certification) : 262,3 W DC / 250 W = 104,9 %, et 262,3/0,78 + 169,8/0,90 =
+    525,0 W. Une fois la carte sur la PSU 2 : 491,3 W et 39,6 % (99,0/250).
     """
     avant = _dell(psu_gpu1=5)
     assert (avant["total_wall_w"], avant["worst_load_pct"]) == (525.0, 104.9)
