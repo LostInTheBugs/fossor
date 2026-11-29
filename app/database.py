@@ -231,8 +231,22 @@ def _ensure_model_columns():
                     continue
                 suffix = ""
                 default = getattr(column.server_default, "arg", None)
-                if default is not None:
-                    suffix = f" NOT NULL DEFAULT {default}"
+                # DEFAULT doit être un littéral SQL : une chaîne nue
+                # (server_default="") produisait « NOT NULL DEFAULT » et SQLite
+                # répondait « incomplete input » (incident 2026.11.041).
+                if isinstance(default, bool):
+                    default_sql = "1" if default else "0"
+                elif isinstance(default, str):
+                    default_sql = "'" + default.replace("'", "''") + "'"
+                elif isinstance(default, (int, float)):
+                    default_sql = str(default)
+                elif default is not None:
+                    # text("CURRENT_TIMESTAMP") : expression SQL, telle quelle.
+                    default_sql = getattr(default, "text", str(default))
+                else:
+                    default_sql = None
+                if default_sql is not None:
+                    suffix = f" NOT NULL DEFAULT {default_sql}"
                 elif not column.nullable:
                     continue
                 type_sql = column.type.compile(dialect=engine.dialect)

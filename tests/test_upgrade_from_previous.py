@@ -298,3 +298,91 @@ def test_upgrade_from_026_creates_history_tables_on_filled_database(tmp_path, mo
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn.close()
+
+
+# ── Schéma 040 → courant : colonnes miner_profiles du nœud solo ────────
+NEW_COLUMNS_040 = ("kind", "node_binary", "datadir", "workers", "mining_cmdline")
+
+
+def _build_040(tmp_path, monkeypatch):
+    """Base au schéma 040 : migrations réelles, puis les cinq colonnes du
+    nœud solo (2026.12.001) retirées de ``miner_profiles``."""
+    path = tmp_path / "fossor-040.db"
+    _point_at(path, monkeypatch)
+    database.init_db()
+    database.engine.dispose()
+    conn = sqlite3.connect(path)
+    try:
+        for column in NEW_COLUMNS_040:
+            conn.execute(f"ALTER TABLE miner_profiles DROP COLUMN {column}")
+        conn.commit()
+        remaining = {row[1] for row in conn.execute("PRAGMA table_info(miner_profiles)")}
+        assert not (set(NEW_COLUMNS_040) & remaining)
+    finally:
+        conn.close()
+    return path
+
+
+def _fill_040(path):
+    """Un profil de pool, tel que la 040 le stocke."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO miner_profiles (uuid, name, coin, wallet, pool, software,"
+            " binary_url, sha256, binary_path, version, cmdline, api_port, api_kind,"
+            " binary_source, binary_stored, binary_size, binary_kind, wallet_mode,"
+            " execution_mode, threads, worker, cpu_governor, tty_wrapper, enabled,"
+            " created_at, updated_at)"
+            " VALUES ('p-040', 'profil-040', 'XMR', 'fictif', 'pool.example:3333', 'xmrig',"
+            " 'https://example.invalid/xmrig.tar.gz', ?, '/data/bin/xmrig', '6.21.0',"
+            " 'xmrig --donate-level 1', 3333, 'xmrig', 'url', '', 0, 'tar', 'profile',"
+            " 'per_device', 4, 'worker', 0, 0, 1, ?, ?)",
+            ("0" * 64, TS, TS),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_upgrade_from_040_adds_miner_profile_node_columns(tmp_path, monkeypatch):
+    """Une base 040 remplie démarre : les cinq colonnes du nœud solo sont
+    ajoutées avec un DEFAULT SQL valide, et le profil reste « pool ».
+
+    La 041 échouait ici : ``_ensure_model_columns`` produisait
+    ``NOT NULL DEFAULT `` (server_default="") et SQLite répondait
+    « incomplete input ».
+    """
+    path = _build_040(tmp_path, monkeypatch)
+    _fill_040(path)
+
+    _upgrade(path, monkeypatch)
+
+    conn = sqlite3.connect(path)
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(miner_profiles)")}
+        assert set(NEW_COLUMNS_040) <= columns
+        # Profil existant : ALTER a posé les valeurs par défaut.
+        assert conn.execute(
+            "SELECT kind, node_binary, datadir, workers, mining_cmdline"
+            " FROM miner_profiles WHERE uuid = 'p-040'"
+        ).fetchone() == ("pool", "", "", 0, "")
+        # Les DEFAULT sont utilisables par une insertion postérieure.
+        conn.execute(
+            "INSERT INTO miner_profiles (uuid, name, coin, wallet, pool, software,"
+            " binary_url, sha256, binary_path, version, cmdline, api_port, api_kind,"
+            " binary_source, binary_stored, binary_size, binary_kind, wallet_mode,"
+            " execution_mode, threads, worker, cpu_governor, tty_wrapper, enabled,"
+            " created_at, updated_at)"
+            " VALUES ('p-041', 'profil-041', 'XMR', 'fictif', 'pool.example:3333', 'xmrig',"
+            " 'https://example.invalid/xmrig.tar.gz', ?, '/data/bin/xmrig', '6.21.0',"
+            " 'xmrig --donate-level 1', 3333, 'xmrig', 'url', '', 0, 'tar', 'profile',"
+            " 'per_device', 4, 'worker', 0, 0, 1, ?, ?)",
+            ("0" * 64, TS, TS),
+        )
+        assert conn.execute(
+            "SELECT kind, node_binary, datadir, workers, mining_cmdline"
+            " FROM miner_profiles WHERE uuid = 'p-041'"
+        ).fetchone() == ("pool", "", "", 0, "")
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
