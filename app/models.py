@@ -148,7 +148,7 @@ class MinerProfile(Base):
     # ``file`` = wallet local à sauvegarder ; ``pool_address`` = adresse seule ;
     # ``node_address`` = adresse de minage externe d'un nœud solo (jamais affichée).
     wallet_mode: Mapped[str] = mapped_column(String(16), default="file", server_default="file")
-    # 2026.12.001 : ``pool`` = mineur GPU/CPU piloté par une unité ; ``solo`` =
+    # 2026.11.041 : ``pool`` = mineur GPU/CPU piloté par une unité ; ``solo`` =
     # nœud (démon, datadir, adresse de minage externe, workers, commande).
     kind: Mapped[str] = mapped_column(String(10), default="pool", server_default="pool")
     node_binary: Mapped[str] = mapped_column(String(200), default="", server_default="")
