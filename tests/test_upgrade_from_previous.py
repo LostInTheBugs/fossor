@@ -304,20 +304,76 @@ def test_upgrade_from_026_creates_history_tables_on_filled_database(tmp_path, mo
 NEW_COLUMNS_040 = ("kind", "node_binary", "datadir", "workers", "mining_cmdline")
 
 
+# DDL de ``miner_profiles`` telle que la 2026.11.040 la laissait en base :
+# relevée dans ``sqlite_master`` d'une base créée par le code de 78e2efa, avant
+# les cinq colonnes du nœud solo.  Recréer la table à partir de cette DDL — et
+# non la créer au schéma courant puis la charcuter — est ce qui rend le test
+# sensible : ``_ensure_model_columns`` voit alors une table 040 authentique.
+DDL_MINER_PROFILES_040 = """
+CREATE TABLE miner_profiles (
+	id INTEGER NOT NULL,
+	uuid VARCHAR(36) NOT NULL,
+	name VARCHAR(60) NOT NULL,
+	coin VARCHAR(20) NOT NULL,
+	wallet VARCHAR(128) NOT NULL,
+	pool VARCHAR(200) NOT NULL,
+	software VARCHAR(20) NOT NULL,
+	binary_url VARCHAR(500) NOT NULL,
+	sha256 VARCHAR(64) NOT NULL,
+	binary_path VARCHAR(200) NOT NULL,
+	version VARCHAR(32) NOT NULL,
+	cmdline TEXT NOT NULL,
+	api_port INTEGER NOT NULL,
+	api_kind VARCHAR(20) DEFAULT '' NOT NULL,
+	binary_source VARCHAR(10) DEFAULT 'url' NOT NULL,
+	binary_stored VARCHAR(300) DEFAULT '' NOT NULL,
+	binary_size INTEGER DEFAULT '0' NOT NULL,
+	binary_kind VARCHAR(10) DEFAULT '' NOT NULL,
+	wallet_mode VARCHAR(16) DEFAULT 'file' NOT NULL,
+	execution_mode VARCHAR(10) NOT NULL,
+	threads INTEGER NOT NULL,
+	worker VARCHAR(32) DEFAULT '' NOT NULL,
+	cpu_governor BOOLEAN DEFAULT '0' NOT NULL,
+	tty_wrapper BOOLEAN DEFAULT '0' NOT NULL,
+	enabled BOOLEAN NOT NULL,
+	created_at VARCHAR(30) NOT NULL,
+	updated_at VARCHAR(30) NOT NULL,
+	PRIMARY KEY (id),
+	UNIQUE (uuid),
+	UNIQUE (name)
+)
+"""
+
+COLUMNS_040 = (
+    "id", "uuid", "name", "coin", "wallet", "pool", "software", "binary_url",
+    "sha256", "binary_path", "version", "cmdline", "api_port", "api_kind",
+    "binary_source", "binary_stored", "binary_size", "binary_kind",
+    "wallet_mode", "execution_mode", "threads", "worker", "cpu_governor",
+    "tty_wrapper", "enabled", "created_at", "updated_at",
+)
+
+
 def _build_040(tmp_path, monkeypatch):
-    """Base au schéma 040 : migrations réelles, puis les cinq colonnes du
-    nœud solo (2026.12.001) retirées de ``miner_profiles``."""
+    """Base au schéma 040 : les autres tables par le code courant, et
+    ``miner_profiles`` recréée avec la DDL de la 040 (sans ``kind``,
+    ``node_binary``, ``datadir``, ``workers`` ni ``mining_cmdline``).
+
+    On ne part plus d'une table au schéma courant amputée par ``DROP COLUMN``
+    (l'ordre des colonnes, les DEFAULT et les contraintes n'étaient alors plus
+    ceux d'une 040) : la table est celle d'une vraie base de production 040.
+    """
     path = tmp_path / "fossor-040.db"
     _point_at(path, monkeypatch)
     database.init_db()
     database.engine.dispose()
     conn = sqlite3.connect(path)
     try:
-        for column in NEW_COLUMNS_040:
-            conn.execute(f"ALTER TABLE miner_profiles DROP COLUMN {column}")
+        conn.execute("DROP TABLE miner_profiles")
+        conn.execute(DDL_MINER_PROFILES_040)
         conn.commit()
-        remaining = {row[1] for row in conn.execute("PRAGMA table_info(miner_profiles)")}
-        assert not (set(NEW_COLUMNS_040) & remaining)
+        names = tuple(row[1] for row in conn.execute("PRAGMA table_info(miner_profiles)"))
+        assert names == COLUMNS_040, names
+        assert not set(NEW_COLUMNS_040) & set(names)
     finally:
         conn.close()
     return path
