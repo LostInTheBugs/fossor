@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026.11.043 — 2026-11-29
+
+### Adoption sur HiveOS
+
+- **Lanceurs reconnus** : `screen`, l'entrée autostart de `crontab.root` et `rc.local` sont identifiés comme lanceurs du mineur ; l'adoption indique ce qu'elle arrête et le retour arrière.
+- **Unité `fossor-*` existante reprise** quand son `ExecStart` est identique, au lieu de bloquer l'adoption.
+
+### Nœuds solo
+
+- **Démon sans `-daemon`** : `Type=simple`, supervisé par systemd.
+- **Script de minage dans une seconde unité** liée au nœud.
+
+### Tests
+
+- **Mise à niveau depuis la 040** : le test part d'une vraie table 040 et échoue sans le correctif de la 042.
+
+## 2026.11.042 — 2026-11-29
+
+### Correctif de mise à niveau
+
+- **Démarrage sur une base existante** : la 2026.11.041 ne démarrait pas sur une base créée par une version antérieure (`DEFAULT` SQL vide lors de l'ajout des colonnes des profils solo) ; les valeurs par défaut sont maintenant des littéraux SQL valides. La 2026.11.041 ne doit pas être installée.
+
+## 2026.11.041 — 2026-11-29
+
+### Mineurs CPU gérés par Fossor
+
+- **Profils CPU de pool** : unité, installation et occupation du device suivent le profil, comme pour un mineur GPU.
+- **Nouveau type de profil « nœud solo »** : démon, datadir, workers ; l'adresse de minage externe n'est jamais affichée.
+- **Adoption** : un nœud sans `wallet.dat` qui mine vers une adresse externe est accepté ; la machine ne montre plus « Lancé hors Fossor » après adoption.
+- **HiveOS** : un mineur CPU hors flight sheet est piloté sans toucher `/hive`.
+
+### Page Machines
+
+- **Les ASIC** n'affichent plus préparation, détection, mineur ni benchmark.
+- **Le résumé de puissance** lit `/api/health/power` : fin du faux 104,9 % de la Dell.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
