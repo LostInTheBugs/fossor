@@ -234,6 +234,35 @@ def profile_unit_seen(profile: Any, stdout: str = "") -> bool:
     )
 
 
+def installed_here(db, machine: Any, profile: Any) -> bool:
+    """Le profil a-t-il une installation enregistrée sur *cette* machine ?"""
+    from app.models import ProfileInstallation
+
+    return bool(
+        db.query(ProfileInstallation)
+        .filter(
+            ProfileInstallation.profile_id == profile.id,
+            ProfileInstallation.machine_id == machine.id,
+        )
+        .count()
+    )
+
+
+def devices_elsewhere(db, machine: Any, profile: Any) -> int:
+    """Devices présents du profil sur une autre machine."""
+    from app.models import Device
+
+    return (
+        db.query(Device)
+        .filter(
+            Device.default_token_id == profile.id,
+            Device.machine_id != machine.id,
+            Device.present == True,  # noqa: E712
+        )
+        .count()
+    )
+
+
 def active_profiles(db, machine: Any, stdout: str = "") -> list[Any]:
     """Profils actifs d'une machine : sélection, tokens par device, unités vues.
 
@@ -259,23 +288,30 @@ def active_profiles(db, machine: Any, stdout: str = "") -> list[Any]:
     ).all():
         token = getattr(device, "default_token_id", None)
         if token and device.enabled_for_mining:
-            take(db.get(MinerProfile, int(token)))
+            candidate = db.get(MinerProfile, int(token))
+            # 2026.11.039 : un token périmé peut nommer le profil d'une AUTRE
+            # machine (Dell GPU → profil 1 de l'Athlon, port 21550) : la
+            # collecte lisait alors ce port chez la mauvaise machine et
+            # n'enregistrait aucun hashrate. Le profil ne compte ici que s'il
+            # est installé sur cette machine, ou si ses devices n'y vivent pas
+            # déjà ailleurs.
+            if (
+                candidate is not None
+                and not installed_here(db, machine, candidate)
+                and devices_elsewhere(db, machine, candidate)
+            ):
+                continue
+            take(candidate)
     for profile in db.query(MinerProfile).filter(MinerProfile.enabled == True).all():  # noqa: E712
         if profile.id in seen or not profile_unit_seen(profile, stdout):
             continue
         # 2026.11.023 : une unité vue ne suffit pas — un profil dont les devices
         # vivent sur une autre machine (Athlon Pearl vu dans le ``ps`` du Ryzen,
-        # même binaire SRBMiner) n'a rien à faire ici.
-        elsewhere = (
-            db.query(Device)
-            .filter(
-                Device.default_token_id == profile.id,
-                Device.machine_id != machine.id,
-                Device.present == True,  # noqa: E712
-            )
-            .count()
-        )
-        if not elsewhere:
+        # même binaire SRBMiner) n'a rien à faire ici. 2026.11.039 : une
+        # installation sur *cette* machine l'emporte sur ce doute.
+        if not devices_elsewhere(db, machine, profile) or installed_here(
+            db, machine, profile
+        ):
             take(profile)
     return found
 
@@ -292,6 +328,21 @@ def profile_devices(db, machine: Any, profile: Any) -> list[Any]:
         return owned
     if getattr(machine, "default_miner_profile_id", None) == profile.id:
         return rows
+    # 2026.11.039 : le profil installé sur cette machine possède les devices
+    # qu'aucun profil *local* ne réclame — un token périmé nommant le profil
+    # d'une autre machine ne doit pas lui voler son hashrate.
+    if installed_here(db, machine, profile):
+        from app.models import ProfileInstallation
+
+        local = {
+            row[0]
+            for row in db.query(ProfileInstallation.profile_id)
+            .filter(ProfileInstallation.machine_id == machine.id)
+            .all()
+        }
+        rest = [d for d in rows if getattr(d, "default_token_id", None) not in local]
+        if rest:
+            return rest
     return []
 
 
