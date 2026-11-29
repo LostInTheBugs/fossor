@@ -855,8 +855,8 @@ def build_item(
     script = str(launcher.get("script") or "")
     if script.startswith("/hive"):
         warnings.append(
-            f"lanceur HiveOS ({script}) : HiveOS peut le réappliquer au reboot ; "
-            "le retour arrière restaure la copie datée."
+            f"lanceur HiveOS ({script}) laissé intact : flight sheet et rig.conf ne sont pas "
+            "modifiés ; le mineur CPU hors flight sheet est piloté par l'unité Fossor."
         )
     return {
         "key": f"{miner.get('pid') or '?'}:{miner.get('name') or miner.get('miner_name') or '?'}",
@@ -1066,6 +1066,12 @@ def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[s
             restores.append({"kind": "cron", "account": account, "backup": backup, "target": ""})
             labels.append("crontab")
     script = _clean_path(str(launcher.get("script") or ""))
+    if script.startswith(("/hive/", "/hive-config/")):
+        # HiveOS possède /hive : flight sheet et rig.conf ne sont jamais
+        # modifiés. Le mineur CPU hors flight sheet est piloté par l'unité
+        # fossor-miner-* installée dans /etc/systemd/system.
+        labels.append("script HiveOS laissé intact (flight sheet, rig.conf)")
+        script = ""
     if script and mode != "service hors Fossor" and binary:
         backup = f"/var/backups/fossor/script-{script.split('/')[-1]}-{when}"
         expr = "/" + re.escape(binary) + "/s/^/# fossor-adoption " + when + " : /"
@@ -1429,13 +1435,13 @@ def finish_adoption(db, machine, item: dict[str, Any], profile=None) -> None:
         if device.occupied_external:
             device.occupied_external = False
             device.occupied_by = "fossor_default"
-    if profile is not None and str(getattr(profile, "kind", "") or "") == "pool":
-        for device in devices:
-            if str(getattr(device, "kind", "")) != "cpu":
-                continue
-            if getattr(device, "present", True) and (
-                device.occupied_external or getattr(device, "default_token_id", None)
-            ):
+    if profile is not None and str(getattr(profile, "kind", "") or "") in ("pool", "solo"):
+        from app.models import Device
+
+        for device in db.query(Device).filter(
+            Device.machine_id == machine.id, Device.kind == "cpu", Device.present == True  # noqa: E712
+        ).all():
+            if device.occupied_external or device.default_token_id:
                 device.occupied_external = False
                 device.occupied_by = "fossor_default"
     db.commit()
