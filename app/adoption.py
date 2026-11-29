@@ -483,6 +483,110 @@ def wallet_from_argv(argv: Sequence[str]) -> str:
     return ""
 
 
+MINING_VERBS = (
+    "generatetoaddress",
+    "generatetoadress",
+    "setgenerate",
+    "startmining",
+    "miningaddress",
+    "pooladdress",
+    "gen=",
+)
+#: Adresse de minage externe : marqueur de test, EVM, bech32 ou base58.
+_ADDRESS_RE = re.compile(
+    r"(?:demowallet[0-9A-Za-z]{8,}"
+    r"|0x[0-9a-fA-F]{40,64}"
+    r"|bc1[0-9a-z]{20,70}"
+    r"|[13][1-9A-HJ-NP-Za-km-z]{25,40})"
+)
+
+
+def find_address(text: str) -> str:
+    """Première adresse de minage d'une ligne de commande, sinon vide."""
+    match = _ADDRESS_RE.search(text or "")
+    return match.group(0) if match else ""
+
+
+def mask_solo_command(text: str, address: str = "") -> str:
+    """Commande d'un nœud : adresse explicite puis masquage des secrets."""
+    masked = text or ""
+    if address:
+        masked = masked.replace(address, truncate_wallet(address))
+    return mask_command(masked, max_len=400)
+
+
+def solo_mining(
+    scripts: dict[str, str], *, binary: str, cli: str, fallback_argv: Sequence[str] = ()
+) -> dict[str, Any]:
+    """Commande réelle d'un nœud lue dans ses scripts de lancement.
+
+    ``daemon_argv`` est la ligne qui lance le démon (``./bitcoind -datadir=…``),
+    ``mining_command`` celle qui mine (``…-cli generatetoaddress N <adresse>``),
+    ``address`` l'adresse externe, ``workers`` le nombre de workers.  Aucune
+    valeur n'est inventée : un script illisible laisse les champs vides et une
+    raison explicite.
+    """
+    base = str(binary or "").rsplit("/", 1)[-1]
+    cli_base = str(cli or "").rsplit("/", 1)[-1]
+    daemon_argv: list[str] = []
+    daemon_source = ""
+    mining_command = ""
+    mining_source = ""
+    address = ""
+    for path, body in (scripts or {}).items():
+        for raw in str(body or "").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith("FILE ") or line == "EOFILE":
+                continue
+            line = line.strip("&; ")
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            if not tokens:
+                continue
+            head = tokens[0].rsplit("/", 1)[-1]
+            if base and head == base and not daemon_argv:
+                argv = list(tokens)
+                argv[0] = binary
+                daemon_argv, daemon_source = argv, path
+            looks_mining = any(verb in line.lower() for verb in MINING_VERBS)
+            # La boucle de minage est une ligne de *CLI* ; la ligne du démon
+            # n'est jamais transformée en boucle (elle serait relancée).
+            if cli_base and head == cli_base and looks_mining and not mining_command:
+                mining_command, mining_source = line, path
+                address = find_address(line)
+            if not address and base and head == base:
+                address = find_address(line)
+    if not address:
+        flat = " ".join(str(token) for token in fallback_argv)
+        address = find_address(flat)
+        if not mining_command and any(verb in flat.lower() for verb in MINING_VERBS):
+            mining_command = flat
+    if not address and mining_command:
+        address = find_address(mining_command)
+    workers = 0
+    for text in (mining_command, " ".join(str(t) for t in fallback_argv)):
+        match = re.search(
+            r"(?:-genproclimit[= ]|-workers[= ]|-threads[= ]|-t[= ])(\d{1,3})", text or ""
+        ) or re.search(r"generatetoaddress\s+(\d{1,3})", text or "")
+        if match:
+            workers = int(match.group(1))
+            break
+    reason = ""
+    if scripts and base and not daemon_argv:
+        reason = "commande réelle du démon absente des scripts lus"
+    return {
+        "daemon_argv": daemon_argv,
+        "daemon_source": daemon_source,
+        "mining_command": mining_command,
+        "mining_source": mining_source,
+        "address": address,
+        "workers": workers,
+        "reason": reason,
+    }
+
+
 def parse_ls_exec(text: str) -> dict[str, dict[str, str]]:
     """``ls -l`` par répertoire : nom -> mode des entrées exécutables (fichier ou lien)."""
     out: dict[str, dict[str, str]] = {}
@@ -565,6 +669,9 @@ def profile_for(miner: dict[str, Any]) -> dict[str, Any]:
         "pool": "" if solo else str(miner.get("pool") or ""),
         "algorithm": str(miner.get("algorithm") or ""),
         "threads": int(miner.get("threads") or 0) or None,
+        "workers": int(miner.get("workers") or 0) or None,
+        "wallet": str(miner.get("wallet") or ""),
+        "mining_cmdline": str(miner.get("mining_cmdline") or ""),
         "tty_wrapper": False,
         "solo": solo,
         "adopted": True,
@@ -630,6 +737,7 @@ def build_item(
     units: Sequence[str] = (),
     wallet: dict[str, Any] | None = None,
     cli_ok: dict[str, bool] | None = None,
+    scripts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Une entrée du plan : processus, lancement prouvé, profil et unité."""
     solo = str(miner.get("kind") or "") == "solo"
@@ -642,6 +750,16 @@ def build_item(
     if binary and argv:
         argv[0] = binary
     datadir = str(miner.get("datadir") or "")
+    mining = (
+        solo_mining(
+            scripts or {},
+            binary=binary,
+            cli=str(miner.get("cli") or ""),
+            fallback_argv=argv,
+        )
+        if solo
+        else {}
+    )
     wallet_path = _wallet_path(datadir) if solo else ""
     wallet_info = dict(wallet or {})
     wallet_present = bool(wallet_info.get("present")) if wallet_info else False
@@ -649,17 +767,46 @@ def build_item(
     wallet_size = int(wallet_info.get("size") or 0) if wallet_present else 0
     cli = str(miner.get("cli") or "") if solo else ""
     cli_reason = str(miner.get("cli_reason") or "")
-    profile = profile_for({**miner, "binary": binary, "cli": cli})
+    profile = profile_for(
+        {
+            **miner,
+            "binary": binary,
+            "cli": cli,
+            "wallet": str(mining.get("address") or miner.get("wallet") or ""),
+            "workers": mining.get("workers") or miner.get("workers"),
+            "mining_cmdline": str(mining.get("mining_command") or ""),
+        }
+    )
     # Le compte d'origine pilote l'unité ; fossor n'intervient que par sudo.
     unit_user = account
     workdir = datadir if solo else (cwd if cwd.startswith("/") else (binary.rsplit("/", 1)[0] if "/" in binary else "/"))
-    unit = unit_for(profile, argv, user=unit_user, cwd=workdir)
+    # La commande réelle du démon vient du script lu (bigcoin-start.sh), pas
+    # d'une supposition : c'est elle que l'unité Fossor reprend.
+    unit_argv = list(mining.get("daemon_argv") or argv)
+    unit = unit_for(profile, unit_argv, user=unit_user, cwd=workdir)
     # Revue : l'unité montrée à l'opérateur ne contient jamais le mot de passe,
     # mais garde le chemin absolu du binaire réel.
-    review_argv = mask_args(raw_args).split()
+    review_source = (
+        mask_solo_command(" ".join(str(token) for token in unit_argv), str(mining.get("address") or ""))
+        if solo
+        else mask_args(" ".join(str(token) for token in unit_argv))
+    )
+    review_argv = review_source.split()
     if review_argv and binary:
         review_argv[0] = binary
     unit_review = unit_for(profile, review_argv, user=unit_user, cwd=workdir)
+    mine_unit = None
+    if solo and mining.get("mining_command") and mining.get("daemon_argv"):
+        loop = "while :; do " + str(mining["mining_command"]) + "; sleep 30; done"
+        mine_profile = {"name": str(profile["name"]) + " mine", "coin": profile.get("coin") or "?"}
+        mine_unit = unit_for(mine_profile, ["/bin/sh", "-c", loop], user=unit_user, cwd=workdir)
+        mine_review = unit_for(
+            mine_profile,
+            ["/bin/sh", "-c", mask_solo_command(loop, str(mining.get("address") or ""))],
+            user=unit_user,
+            cwd=workdir,
+        )
+        mine_unit = {**mine_unit, "review": mine_review["content"]}
 
     warnings: list[str] = []
     blocked = ""
@@ -675,11 +822,16 @@ def build_item(
         blocked = str(launcher.get("denied_reason") or ("lanceur incertain : " + str(launcher.get("reason") or "aucun lanceur identifié")))
     elif solo and not datadir:
         blocked = "datadir illisible : impossible de sauvegarder le wallet"
+    elif solo and launcher.get("script") and scripts and not mining.get("daemon_argv"):
+        blocked = (
+            "commande réelle du démon absente de " + str(launcher.get("script"))
+            + " : " + (str(mining.get("reason") or "chaîne de lancement non prouvée"))
+        )
     elif solo and (not cli or not cli_ok.get(cli)):
         blocked = cli_reason or f"CLI {cli or '?'} introuvable ou non exécutable dans le répertoire du démon"
     elif solo and wallet_denied:
         blocked = "droits insuffisants : wallet.dat de " + str(miner.get("datadir") or "?") + " illisible sans sudo -n"
-    elif solo and not wallet_present:
+    elif solo and not wallet_present and not mining.get("address"):
         blocked = f"wallet.dat introuvable dans {datadir} : sauvegarde impossible"
     if unit["name"] in set(units):
         blocked = (
@@ -688,6 +840,12 @@ def build_item(
     if profile["version_source"] == "inconnue":
         warnings.append(
             "version non détectée : profil proposé en 0.0.0, à renseigner dans le profil avant activation."
+        )
+    if solo and mining.get("address") and not wallet_present:
+        warnings.append(
+            "wallet.dat absent : le nœud mine vers une adresse externe "
+            + truncate_wallet(str(mining["address"]))
+            + " ; aucune sauvegarde locale possible, l'adresse n'est ni affichée ni journalisée."
         )
     if os_kind == "hiveos":
         warnings.append(
@@ -723,6 +881,26 @@ def build_item(
         "log": miner.get("log") or host.get("log") or "",
         "launcher": launcher,
         "solo": solo,
+        "workers": int(mining.get("workers") or miner.get("workers") or 0),
+        "external_mining_address": bool(solo and mining.get("address")),
+        "address_masked": truncate_wallet(str(mining.get("address") or "")),
+        "mining_command_masked": mask_solo_command(
+            str(mining.get("mining_command") or ""), str(mining.get("address") or "")
+        ),
+        "_solo_address": str(mining.get("address") or ""),
+        "_mining_command": str(mining.get("mining_command") or ""),
+        "_mine_unit": mine_unit,
+        "mine_unit": (
+            {
+                **{key: value for key, value in mine_unit.items() if key not in ("content", "exec_start")},
+                "content": mine_unit.get("review") or "",
+                "exec_start": mask_solo_command(
+                    str(mine_unit.get("exec_start") or ""), str(mining.get("address") or "")
+                ),
+            }
+            if mine_unit
+            else None
+        ),
         "os_kind": os_kind,
         "adoptable": not blocked,
         "blocked_reason": blocked,
@@ -758,8 +936,32 @@ def adopted_profile_payload(item: dict[str, Any]) -> dict[str, Any]:
     installed = f"{INSTALL_ROOT}/{software}/{version}/{rel}" if rel else binary
     cmdline = " ".join([installed] + [str(token) for token in argv[1:]]) if argv else ""
     wallet = str(profile.get("wallet") or "") or wallet_from_argv(argv)
+    if item.get("solo"):
+        node = str(profile.get("node_binary") or binary)
+        return {
+            "kind": "solo",
+            "name": str(profile.get("name") or (item.get("process") or {}).get("name") or "adopté"),
+            "coin": str(profile.get("coin") or ""),
+            "wallet": wallet,
+            "pool": "solo",
+            "software": "custom",
+            "binary_url": "",
+            "sha256": "",
+            "binary_path": node,
+            "version": str(profile.get("version") or "0.0.0"),
+            "cmdline": str(item.get("_mining_command") or node),
+            "api_port": 0,
+            "api_kind": "",
+            "execution_mode": "host",
+            "threads": 0,
+            "wallet_mode": "node_address",
+            "node_binary": node,
+            "datadir": str(profile.get("datadir") or item.get("datadir") or ""),
+            "workers": int(item.get("workers") or 0),
+            "mining_cmdline": str(item.get("_mining_command") or ""),
+        }
     return {
-        "kind": "solo" if item.get("solo") else "pool",
+        "kind": "pool",
         "name": str(profile.get("name") or (item.get("process") or {}).get("name") or "adopté"),
         "coin": str(profile.get("coin") or ""),
         "wallet": wallet,
@@ -813,9 +1015,16 @@ def persist_profile(db, machine, item: dict[str, Any], *, outputs: dict[str, Any
     db.add(profile)
     db.commit()
     db.refresh(profile)
-    record_installation(db, profile, machine, digest, installed_path(profile), "adopted")
+    if item.get("solo"):
+        # Un nœud n'est pas copié : l'installation atteste le profil sur la
+        # machine (l'avertissement « token sans profil » s'éteint), sans SHA256.
+        record_installation(
+            db, profile, machine, digest, str(profile.node_binary or ""), "solo_node"
+        )
+    else:
+        record_installation(db, profile, machine, digest, installed_path(profile), "adopted")
     kind = str((item.get("process") or {}).get("kind") or "")
-    if not item.get("solo") and kind == "cpu":
+    if kind in ("cpu", "solo"):
         for device in db.query(Device).filter(
             Device.machine_id == machine.id, Device.kind == "cpu"
         ).all():
@@ -977,8 +1186,9 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
             "backup": "",
             "restores": [],
         }
-    return [
-        {
+    wallet_step: dict[str, Any]
+    if item.get("wallet_present"):
+        wallet_step = {
             "key": "wallet",
             "label": "sauvegarde du wallet.dat (copie datée, droits 600, taille et empreinte)",
             "command": (
@@ -988,7 +1198,32 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
                 f"&& echo WALLET_BACKUP_OK"
             ),
             "backup": backup,
-        },
+        }
+    else:
+        # Pas de wallet.dat : le nœud mine vers une adresse externe. Rien à
+        # sauvegarder, et l'adresse n'apparaît jamais ici.
+        wallet_step = {
+            "key": "wallet",
+            "label": (
+                "aucun wallet.dat dans " + datadir
+                + " : le nœud mine vers une adresse externe, aucune sauvegarde locale"
+            ),
+            "kind": "skip",
+            "command": "",
+            "backup": "",
+        }
+    unit_command = (
+        f"cat > {_sq(unit['path'])} <<'FOSSOR_UNIT'\n{unit['content']}FOSSOR_UNIT\n"
+    )
+    mine = item.get("_mine_unit") or {}
+    enable = _sq(unit["name"])
+    if mine:
+        unit_command += (
+            f"cat > {_sq(mine['path'])} <<'FOSSOR_UNIT'\n{mine['content']}FOSSOR_UNIT\n"
+        )
+        enable = _sq(mine["name"]) + " " + enable
+    return [
+        wallet_step,
         neutralize,
         {
             "key": "stop",
@@ -1002,8 +1237,8 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
             "key": "unit",
             "label": f"unité identique à la commande d'origine, compte d'origine ({item.get('account')}), même datadir",
             "command": _sudo(
-                f"cat > {_sq(unit['path'])} <<'FOSSOR_UNIT'\n{unit['content']}FOSSOR_UNIT\n"
-                f"systemctl daemon-reload && systemctl enable --now {_sq(unit['name'])}"
+                unit_command
+                + f"systemctl daemon-reload && systemctl enable --now {enable}"
             ),
         },
         {
@@ -1035,8 +1270,18 @@ def rollback_for(item: dict[str, Any], *, when: str | None = None) -> list[dict[
     actions: list[dict[str, Any]] = [
         {
             "key": "stop_unit",
-            "label": "arrêt de l'unité Fossor adoptée",
-            "command": _sudo(f"systemctl disable --now {_sq(unit['name'])} || true"),
+            "label": "arrêt des unités Fossor adoptées",
+            "command": _sudo(
+                "systemctl disable --now "
+                + " ".join(
+                    _sq(name)
+                    for name in (
+                        [(item.get("_mine_unit") or {}).get("name") or ""] + [unit["name"]]
+                    )
+                    if name
+                )
+                + " || true"
+            ),
         },
         {
             "key": "relaunch",
@@ -1535,6 +1780,7 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             units=host["units"],
             wallet=host["wallets"].get(wallet_path) if wallet_path else None,
             cli_ok=host["cli_ok"],
+            scripts=host["scripts"],
         )
         conflict = touches_existing_unit(list(steps_for(item)) + list(rollback_for(item)), host["units"])
         if conflict and item["adoptable"]:
@@ -1546,7 +1792,19 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             # Jamais renvoyés par l'API : servent uniquement à l'exécution.
             item["_original_argv"] = shlex.split(raw) if raw else []
         else:
+            # Le plan public ne porte ni unité réelle, ni adresse de nœud, ni
+            # commande de minage en clair — y compris dans le profil proposé.
+            address = str(item.pop("_solo_address", "") or "")
+            if address:
+                proposed = dict(item.get("profile") or {})
+                proposed["wallet"] = truncate_wallet(address)
+                proposed["mining_cmdline"] = mask_solo_command(
+                    str(proposed.get("mining_cmdline") or ""), address
+                )
+                item["profile"] = proposed
             item.pop("_unit", None)
+            item.pop("_mine_unit", None)
+            item.pop("_mining_command", None)
         items.append(item)
     return {
         "machine": {

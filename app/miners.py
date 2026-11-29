@@ -103,6 +103,69 @@ def _as_bool(value: Any) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "oui", "on", "yes")
 
 
+def _validate_solo(data: dict[str, Any], name: str, coin: str) -> dict[str, Any]:
+    """Profil « nœud solo » : démon, datadir, adresse externe, workers, commande."""
+    wallet = str(data.get("wallet") or "").strip()
+    _require(
+        bool(re.fullmatch(PATTERNS["wallet"], wallet)),
+        "adresse de minage externe : ^[A-Za-z0-9:._+/=-]{8,160}$",
+    )
+    pool = str(data.get("pool") or "solo").strip()
+    _require(pool == "solo", "un nœud solo mine en solo : pool = « solo »")
+    node_binary = str(data.get("node_binary") or "").strip()
+    _require(
+        bool(node_binary.startswith("/") and re.fullmatch(r"[A-Za-z0-9._/-]{2,200}", node_binary)),
+        "binaire du démon : chemin absolu, caractères [A-Za-z0-9._/-]",
+    )
+    _require(".." not in node_binary.split("/"), "binaire du démon : « .. » interdit")
+    datadir = str(data.get("datadir") or "").strip()
+    _require(
+        bool(datadir.startswith("/") and re.fullmatch(r"[A-Za-z0-9._/-]{2,200}", datadir)),
+        "datadir : chemin absolu, caractères [A-Za-z0-9._/-]",
+    )
+    _require(".." not in datadir.split("/"), "datadir : « .. » interdit")
+    try:
+        workers = int(data.get("workers") or 0)
+    except (TypeError, ValueError):
+        raise ProfileError("workers : nombre entier")
+    _require(0 <= workers <= 4096, "workers : 0 à 4096")
+    mining = str(data.get("mining_cmdline") or "").strip()
+    _require(
+        len(mining) <= 2000 and not any(ch in mining for ch in ("\n", "\r")),
+        "commande de minage : une seule ligne, 2000 caractères au plus",
+    )
+    software = str(data.get("software") or "custom").strip().lower()
+    _require(software in SOFTWARES, f"logiciel : {', '.join(SOFTWARES)}")
+    version = str(data.get("version") or "0.0.0").strip()
+    _require(bool(_RE_VERSION.match(version)), "version : lettres, chiffres, point, tiret, souligné")
+    return {
+        "kind": "solo",
+        "name": name,
+        "coin": coin,
+        "wallet": wallet,
+        "pool": "solo",
+        "software": software,
+        "binary_url": "",
+        "sha256": str(data.get("sha256") or "").strip().lower(),
+        "binary_path": node_binary,
+        "version": version,
+        "cmdline": mining or node_binary,
+        "api_port": 0,
+        "api_kind": "",
+        "binary_source": "url",
+        "wallet_mode": "node_address",
+        "execution_mode": "host",
+        "threads": 0,
+        "worker": "",
+        "cpu_governor": False,
+        "tty_wrapper": False,
+        "node_binary": node_binary,
+        "datadir": datadir,
+        "workers": workers,
+        "mining_cmdline": mining,
+    }
+
+
 def validate_profile(data: dict[str, Any]) -> dict[str, Any]:
     """Return a normalised, validated profile dict or raise :class:`ProfileError`."""
     name = str(data.get("name") or "").strip()
@@ -110,6 +173,11 @@ def validate_profile(data: dict[str, Any]) -> dict[str, Any]:
 
     coin = str(data.get("coin") or "").strip().upper()
     _require(bool(_RE_COIN.match(coin)), "coin : 2 à 20 caractères alphanumériques")
+
+    kind = str(data.get("kind") or "pool").strip().lower()
+    _require(kind in ("pool", "solo"), "type de profil : pool ou solo")
+    if kind == "solo":
+        return _validate_solo(data, name, coin)
 
     wallet = str(data.get("wallet") or "").strip()
     _require(
@@ -202,6 +270,7 @@ def validate_profile(data: dict[str, Any]) -> dict[str, Any]:
     )
 
     return {
+        "kind": "pool",
         "name": name,
         "coin": coin,
         "wallet": wallet,

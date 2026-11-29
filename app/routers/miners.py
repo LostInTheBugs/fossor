@@ -80,14 +80,22 @@ def profile_to_dict(profile: MinerProfile) -> dict:
 
         data["wallet"] = _mask_wallet(str(profile.wallet or ""))
         data["wallet_masked"] = True
-        data["mining_cmdline"] = _mask_command(str(profile.mining_cmdline or ""), max_len=300)
+        command = str(profile.mining_cmdline or "")
+        if profile.wallet:
+            command = command.replace(str(profile.wallet), _mask_wallet(str(profile.wallet)))
+        data["mining_cmdline"] = _mask_command(command, max_len=300)
+        data["cmdline"] = data["mining_cmdline"]
     data.update(
         {
             "id": profile.id,
             "uuid": profile.uuid,
             "enabled": bool(profile.enabled),
-            "binary": M.binary_path({"software": profile.software, "version": profile.version,
-                                     "binary_path": profile.binary_path}),
+            "binary": (
+                profile.node_binary
+                if str(getattr(profile, "kind", "") or "") == "solo"
+                else M.binary_path({"software": profile.software, "version": profile.version,
+                                    "binary_path": profile.binary_path})
+            ),
             "service": M.unit_name({"name": profile.name}),
             "created_at": profile.created_at,
             "updated_at": profile.updated_at,
