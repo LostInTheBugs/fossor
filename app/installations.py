@@ -139,7 +139,10 @@ async def import_from_machine(
         profile.binary_size = saved["size"]
         profile.binary_kind = saved["kind"]
         profile.sha256 = saved["sha256"]
-        record_installation(db, profile, machine, digest, path, "imported")
+        # 2026.11.039 : un import ne prouve pas une installation. Le binaire
+        # est récupéré dans Fossor ; la ligne ``profile_installations`` de la
+        # machine source n'est plus créée (§4.5) — elle ne revient que si un
+        # démarrage réel ou une adoption l'atteste.
         db.add(
             AuditLog(
                 actor=actor,
@@ -185,3 +188,43 @@ def installations(db: Any, profile_id: int) -> list[dict[str, Any]]:
         }
         for row, machine in rows
     ]
+
+
+def purge_imported_installations(db: Any) -> int:
+    """Supprime les installations « imported » que la machine ne fait pas tourner.
+
+    Un import ne prouve rien : la ligne ne reste que si le dernier relevé ``ps``
+    de la machine montre l'unité ou le binaire du profil. Machine sans relevé →
+    aucune suppression (on ne devine pas). Idempotent : un second appel rend 0.
+    """
+    from app.models import Machine, ProfileInstallation, RawCollection
+
+    removed = 0
+    rows = (
+        db.query(ProfileInstallation)
+        .filter(ProfileInstallation.source == "imported")
+        .all()
+    )
+    for row in rows:
+        machine = db.get(Machine, row.machine_id)
+        profile = db.get(MinerProfile, row.profile_id)
+        if machine is None or profile is None or not machine.uuid:
+            continue
+        raw = (
+            db.query(RawCollection)
+            .filter(RawCollection.machine_uuid == machine.uuid)
+            .first()
+        )
+        if raw is None or not (raw.stdout or "").strip():
+            continue
+        text = raw.stdout or ""
+        binary = M.binary_path(profile_dict(profile))
+        unit = M.unit_name({"name": profile.name})
+        marker = f"fossor-miner-{M.slug(profile.name)}"
+        if (binary and binary in text) or unit in text or marker in text:
+            continue
+        db.delete(row)
+        removed += 1
+    if removed:
+        db.commit()
+    return removed
