@@ -579,6 +579,24 @@ async def start_miner(
 
     result["profile"] = profile.name
     result["argv"] = argv
+    # 2026.11.039 : un démarrage réel réussi prouve l'installation —
+    # profil, machine, SHA256 et chemin sont enregistrés (idempotent).
+    if not simulated:
+        import logging
+
+        from app.installations import installed_path, record_installation
+
+        digest = str(profile.sha256 or "").strip().lower()
+        if len(digest) == 64:
+            try:
+                record_installation(
+                    db, profile, machine, digest, installed_path(profile), "started"
+                )
+                result["installation"] = "started"
+            except Exception:  # l'installation ne casse jamais un démarrage réussi
+                logging.getLogger(__name__).warning(
+                    "installation non enregistrée après démarrage", exc_info=True
+                )
     _audit(
         db,
         machine,
