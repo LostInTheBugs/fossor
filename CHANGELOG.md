@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026.11.039 — 2026-11-29
+
+### Profils de mineur
+
+- **Dupliquer un profil de mineur** vers une autre machine (bouton + `POST /api/miner/profiles/{id}/duplicate`) : worker recalculé, wallet copié mais jamais renvoyé, aucune installation ni lancement.
+
+### Tokens par défaut
+
+- **Token par défaut « par modèle »** : appliqué aussi aux devices déjà présents.
+- **Avertissement** « token par défaut sans profil de mineur » sur Machines et dans la santé.
+
+## 2026.11.038 — 2026-11-24
+
+### Pilotage réel des ASIC
+
+- **Un ASIC s'arme comme une machine** : son périmètre réel se limite au redémarrage du watchdog et au bouton manuel, sans campagne ni boost.
+- **Redémarrage AxeOS réel** (`POST /api/system/restart`), suivi d'une vérification : l'ASIC coupe puis revient, `uptime_s` repart de zéro, domaines et hashrate sont relus.
+- **IceRiver et cgminer** : notification seule.
+- La vérification après redémarrage tourne en tâche de fond, sans jamais bloquer l'application.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
