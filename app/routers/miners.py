@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid as uuid_lib
 from datetime import datetime, timezone
@@ -298,6 +299,45 @@ def duplicate_profile(
         enabled=bool(data.get("enabled", source.enabled)),
         **{key: clean[key] for key in PROFILE_FIELDS if key in clean and key != "enabled"},
     )
+    # validate_profile ne rend pas les champs d'archive : sans cette copie le
+    # profil dupliqué garderait le sha256 de la source sans binaire, donc il ne
+    # serait ni poussable ni démarrable. Le fichier est **recopié** sous l'uuid
+    # du nouveau profil : supprimer la source ne casse pas la copie.
+    binary_warning = None
+    source_stored = str(source.binary_stored or "").strip()
+    if source_stored:
+        from app import binaries as B
+
+        try:
+            src_path = B.stored_path(
+                {
+                    "uuid": source.uuid,
+                    "binary_stored": source_stored,
+                    "binary_kind": source.binary_kind,
+                }
+            )
+            blob = src_path.read_bytes()
+        except (B.BinaryError, OSError):
+            raise HTTPException(
+                status_code=409,
+                detail=f"binaire source corrompu : fichier absent ou illisible ({source_stored})",
+            )
+        digest = hashlib.sha256(blob).hexdigest()
+        if not source.sha256 or digest != str(source.sha256).strip().lower():
+            raise HTTPException(
+                status_code=409,
+                detail=f"binaire source corrompu : SHA256 {digest} != {source.sha256 or '(vide)'}",
+            )
+        try:
+            saved = B.save_binary(profile.uuid, blob)
+        except B.BinaryError as exc:
+            raise HTTPException(status_code=409, detail=f"binaire source corrompu : {exc}")
+        profile.binary_stored = saved["path"]
+        profile.binary_size = saved["size"]
+        profile.binary_kind = saved["kind"]
+        profile.sha256 = saved["sha256"]
+    else:
+        binary_warning = "aucun binaire stocké : à téléverser ou importer"
     db.add(profile)
     db.commit()
     db.refresh(profile)
@@ -315,6 +355,8 @@ def duplicate_profile(
     result["machine_id"] = machine.id
     result["worker"] = profile.worker
     result["service"] = service
+    if binary_warning:
+        result["binary_warning"] = binary_warning
     return result
 
 
