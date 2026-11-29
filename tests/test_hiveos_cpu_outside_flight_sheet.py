@@ -90,4 +90,5 @@ async def test_plan_public_sans_adresse_et_dry_run_sans_ecriture_hive():
     assert WALLET not in str(plan)
     result = await A.apply(make_runner(), item, dry_run=True)
     assert result["ok"] is True
-    assert "unit" in result["done"]
+    assert result["done"] == []
+    assert "unit" in result["planned"]

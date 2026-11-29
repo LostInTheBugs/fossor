@@ -1333,8 +1333,15 @@ def persist_profile(db, machine, item: dict[str, Any], *, outputs: dict[str, Any
     return profile
 
 
-def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[str, str]], list[str]]:
-    """Copie datée puis neutralisation du ou des lanceurs, avant tout arrêt."""
+def _neutralize(
+    item: dict[str, Any], when: str
+) -> tuple[list[str], list[dict[str, str]], list[str], list[str]]:
+    """Copie datée puis neutralisation du ou des lanceurs, avant tout arrêt.
+
+    Retourne aussi les **preuves** : chaque fichier est relu après la
+    modification et la ligne doit y être commentée.  Une preuve qui échoue
+    arrête l'adoption (``apply``), elle ne peut pas être déclarée faite.
+    """
     launcher = item.get("launcher") or {}
     mode = str(launcher.get("mode") or "")
     account = str(launcher.get("account") or item.get("account") or "")
@@ -1342,12 +1349,18 @@ def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[s
     commands: list[str] = []
     restores: list[dict[str, str]] = []
     labels: list[str] = []
+    proofs: list[str] = []
     sessions = [str(s) for s in (launcher.get("screens") or []) if s]
     if mode == "screen" and launcher.get("screen"):
         sessions = list(dict.fromkeys([str(launcher["screen"]), *sessions]))
     for session in sessions:
         commands.append(f"sudo -n screen -S {_sq(session)} -X quit 2>/dev/null || true")
         labels.append("screen " + session)
+        proofs.append(
+            "if sudo -n screen -ls 2>/dev/null | grep -q " + _sq("." + session)
+            + "; then echo NEUTRALIZE_FAILED_SCREEN; exit 1; "
+            "else echo NEUTRALIZE_OK_SCREEN; fi"
+        )
     cron_file = _clean_path(str(launcher.get("cron_file") or ""))
     cron_line = str(launcher.get("cron_line") or "")
     if cron_file and cron_line:
@@ -1360,6 +1373,13 @@ def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[s
         ]
         restores.append({"kind": "script", "account": account, "backup": backup, "target": cron_file})
         labels.append("entrée de " + cron_file + " commentée")
+        commented = f"# fossor-adoption {when} : {cron_line}"
+        proofs.append(
+            "c=$(sudo -n cat " + _sq(cron_file) + " | grep -cF " + _sq(commented)
+            + "); a=$(sudo -n cat " + _sq(cron_file) + " | grep -cxF " + _sq(cron_line)
+            + "); if [ \"$c\" -ge 1 ] && [ \"$a\" -eq 0 ]; "
+            "then echo NEUTRALIZE_OK_CRON; else echo \"NEUTRALIZE_FAILED_CRON c=$c a=$a\"; exit 1; fi"
+        )
     if mode in ("cron", "cron @reboot") and not cron_file:
         backup = f"/var/backups/fossor/cron-{account}-{when}.cron"
         detail = str(launcher.get("detail") or "")
@@ -1373,6 +1393,14 @@ def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[s
             ]
             restores.append({"kind": "cron", "account": account, "backup": backup, "target": ""})
             labels.append("crontab")
+            commented = f"# fossor-adoption {when} : {detail}"
+            read = f"sudo -n -u {_sq(account)} crontab -l 2>/dev/null"
+            proofs.append(
+                "c=$(" + read + " | grep -cF " + _sq(commented)
+                + "); a=$(" + read + " | grep -cxF " + _sq(detail)
+                + "); if [ \"$c\" -ge 1 ] && [ \"$a\" -eq 0 ]; "
+                "then echo NEUTRALIZE_OK_CRONTAB; else echo \"NEUTRALIZE_FAILED_CRONTAB c=$c a=$a\"; exit 1; fi"
+            )
     script = _clean_path(str(launcher.get("script") or ""))
     if script.startswith(("/hive/", "/hive-config/")):
         # HiveOS possède /hive : flight sheet et rig.conf ne sont jamais
@@ -1390,12 +1418,51 @@ def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[s
         ]
         restores.append({"kind": "script", "account": account, "backup": backup, "target": script})
         labels.append("script")
+        active = "^[^#].*/" + re.escape(binary)
+        proofs.append(
+            "c=$(sudo -n cat " + _sq(script) + " | grep -cF " + _sq(f"# fossor-adoption {when} :")
+            + "); a=$(sudo -n cat " + _sq(script) + " | grep -cE " + _sq(active)
+            + "); if [ \"$c\" -ge 1 ] && [ \"$a\" -eq 0 ]; "
+            "then echo NEUTRALIZE_OK_SCRIPT; else echo \"NEUTRALIZE_FAILED_SCRIPT c=$c a=$a\"; exit 1; fi"
+        )
     if mode == "service hors Fossor" and launcher.get("unit"):
         unit = str(launcher["unit"])
         commands.append(f"sudo -n systemctl disable --now {_sq(unit)}")
         restores.append({"kind": "unit", "account": account, "backup": "", "target": unit})
         labels.append("unité " + unit)
-    return commands, restores, labels
+        proofs.append(
+            "if ! systemctl is-enabled --quiet " + _sq(unit) + " 2>/dev/null && "
+            "! systemctl is-active --quiet " + _sq(unit) + " 2>/dev/null; "
+            "then echo NEUTRALIZE_OK_UNIT; else echo NEUTRALIZE_FAILED_UNIT; exit 1; fi"
+        )
+    return commands, restores, labels, proofs
+
+
+def _units_active_proof(names: Sequence[str], *, tries: int = 20) -> str:
+    """``systemctl is-active`` = active pour toutes les unités, après délai."""
+    clean = [str(name) for name in names if name]
+    checks = " && ".join(
+        f"[ \"$(systemctl is-active {_sq(name)} 2>/dev/null)\" = active ]" for name in clean
+    )
+    listing = " ".join(clean)
+    return (
+        f"for i in $(seq 1 {tries}); do if {checks}; "
+        f"then echo UNIT_ACTIVE {listing}; exit 0; fi; sleep 1; done; "
+        f"echo UNIT_INACTIVE {listing}; exit 1"
+    )
+
+
+def _unit_cgroup_check(name: str) -> str:
+    """Unité active ET processus principal vu sous son cgroup (à l'échéance)."""
+    q = _sq(name)
+    return (
+        f"u={q}; a=$(systemctl is-active \"$u\" 2>/dev/null); "
+        f"p=$(systemctl show -p MainPID --value \"$u\" 2>/dev/null); "
+        f"if [ \"$a\" = active ] && [ \"${{p:-0}}\" -gt 0 ] "
+        f"&& grep -qF \"$u\" \"/proc/$p/cgroup\" 2>/dev/null; then "
+        f"echo \"VERIFY_OK unit=$u pid=$p cgroup=$(tail -1 /proc/$p/cgroup)\"; "
+        f"else echo \"VERIFY_FAILED unit=$u active=$a pid=${{p:-0}}\"; exit 1; fi"
+    )
 
 
 def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[str, Any]]:
@@ -1406,7 +1473,7 @@ def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
     dest_dir = f"{INSTALL_ROOT}/{item['profile']['software']}/{item['profile']['version']}"
     dest = f"{dest_dir}/{binary.split('/')[-1]}" if binary else ""
     pid = int(item.get("pid") or 0)
-    commands, restores, labels = _neutralize(item, when)
+    commands, restores, labels, proofs = _neutralize(item, when)
     neutralize: dict[str, Any]
     if commands:
         neutralize = {
@@ -1415,6 +1482,7 @@ def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
             "command": " && ".join(commands),
             "backup": restores[0]["backup"] if restores else "",
             "restores": restores,
+            "proof": " && ".join(proofs),
         }
     else:
         neutralize = {
@@ -1451,6 +1519,10 @@ def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
                 f"kill -TERM {pid} && "
                 f"for i in $(seq 1 {POOL_STOP_TIMEOUT}); do kill -0 {pid} 2>/dev/null || exit 0; sleep 1; done; exit 1"
             ),
+            "proof": (
+                f"if kill -0 {pid} 2>/dev/null; then echo 'STOP_FAILED pid {pid} encore vivant'; exit 1; "
+                f"else echo 'STOP_OK pid {pid} disparu'; fi"
+            ),
         },
         {
             "key": "unit",
@@ -1464,12 +1536,13 @@ def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
                 f"systemctl daemon-reload && systemctl enable --now {_sq(unit['name'])}"
                 + persist
             ),
+            "proof": _units_active_proof([unit["name"]]),
         },
         {
             "key": "verify",
             "label": f"vérification du hashrate dans {VERIFY_MINUTES} minutes",
             "kind": "deferred",
-            "command": f"systemctl is-active {_sq(unit['name'])}",
+            "command": _unit_cgroup_check(unit["name"]),
             "after_minutes": VERIFY_MINUTES,
         },
     ]
@@ -1485,7 +1558,7 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
     cli = item["profile"].get("cli") or ""
     pid = int(item.get("pid") or 0)
     stop_cmd = _sq(cli) + " -datadir=" + _sq(datadir) + " stop"
-    commands, restores, labels = _neutralize(item, when)
+    commands, restores, labels, proofs = _neutralize(item, when)
     neutralize: dict[str, Any]
     if commands:
         neutralize = {
@@ -1494,6 +1567,7 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
             "command": " && ".join(commands),
             "backup": restores[0]["backup"] if restores else "",
             "restores": restores,
+            "proof": " && ".join(proofs),
         }
     else:
         neutralize = {
@@ -1549,6 +1623,10 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
             "command": (
                 f"{stop_cmd} && for i in $(seq 1 {SOLO_TIMEOUT}); do kill -0 {pid} 2>/dev/null || exit 0; sleep 1; done; exit 1"
             ),
+            "proof": (
+                f"if kill -0 {pid} 2>/dev/null; then echo 'STOP_FAILED pid {pid} encore vivant'; exit 1; "
+                f"else echo 'STOP_OK pid {pid} disparu'; fi"
+            ),
             "forbids": ["kill -9"],
         },
         {
@@ -1562,12 +1640,23 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
                 unit_command
                 + f"systemctl daemon-reload && systemctl enable --now {enable}"
             ),
+            "proof": _units_active_proof(
+                ([mine["name"]] if mine else []) + [unit["name"]]
+            ),
         },
         {
             "key": "verify",
             "label": "getblockchaininfo, hauteur qui progresse, getmininginfo",
             "kind": "deferred",
-            "command": f"{_sq(cli)} -datadir={_sq(datadir)} getblockchaininfo",
+            "command": " && ".join(
+                part
+                for part in (
+                    _unit_cgroup_check(mine["name"]) if mine else "",
+                    _unit_cgroup_check(unit["name"]),
+                    f"{_sq(cli)} -datadir={_sq(datadir)} getblockchaininfo",
+                )
+                if part
+            ),
             "after_minutes": VERIFY_MINUTES,
         },
     ]
@@ -1697,42 +1786,103 @@ async def apply(
     when: str | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
-    """Joue la séquence ; en cas d'échec, joue le retour arrière.
+    """Joue la séquence ; une étape n'est « done » qu'avec sa preuve.
 
-    ``dry_run`` reste vrai par défaut : la conception n'exécute rien.
+    ``dry_run`` reste vrai par défaut : la conception n'exécute rien et ne
+    prétend rien avoir fait (``done`` reste vide, ``planned`` liste le prévu).
+    Une commande qui réussit sans que sa **preuve** réussisse est un échec :
+    la réponse dit ``failed``, l'étape, la sortie et le retour arrière proposé.
     """
     if not item.get("adoptable"):
         raise AdoptionError(item.get("blocked_reason") or "adoption impossible")
     steps = steps_for(item, when=when)
     done: list[str] = []
+    planned: list[str] = []
+    deferred: list[dict[str, Any]] = []
     outputs: dict[str, str] = {}
+    proofs: dict[str, str] = {}
+
+    async def fail(step: dict[str, Any], detail: str) -> dict[str, Any]:
+        actions = rollback_for(item, when=when)
+        if "stop" in done:
+            rolled = await rollback(runner, item, when=when)
+        else:
+            # Rien de destructif n'a été joué : ne pas relancer un processus
+            # qui tourne encore (doublon). Le retour arrière reste proposé.
+            rolled = {"ok": True, "played": [], "skipped": "aucune action destructive exécutée"}
+        return {
+            "ok": False,
+            "status": "failed",
+            "failed_step": step["key"],
+            "detail": str(detail)[:400],
+            "done": done,
+            "outputs": outputs,
+            "proofs": proofs,
+            "rollback": rolled,
+            "rollback_proposed": [action["key"] for action in actions],
+        }
+
     for step in steps:
-        if step.get("kind") in ("db", "deferred", "skip"):
-            done.append(step["key"])
+        kind = step.get("kind")
+        if kind == "deferred":
+            deferred.append({
+                "key": step["key"],
+                "after_minutes": step.get("after_minutes"),
+                "command": step.get("command", ""),
+            })
+            continue
+        if kind in ("db", "skip"):
+            planned.append(step["key"])
             continue
         if dry_run:
-            done.append(step["key"])
+            planned.append(step["key"])
             continue
         status, out, err = await runner(step["command"])
         outputs[step["key"]] = out or ""
         if status != 0:
-            rolled = await rollback(runner, item, when=when)
-            return {
-                "ok": False,
-                "failed_step": step["key"],
-                "detail": (err or out or "")[:400],
-                "done": done,
-                "outputs": outputs,
-                "rollback": rolled,
-            }
+            return await fail(step, err or out or "commande en échec")
+        proof = str(step.get("proof") or "")
+        if proof:
+            proof_status, proof_out, proof_err = await runner(proof)
+            proofs[step["key"]] = proof_out or ""
+            if proof_status != 0:
+                return await fail(step, proof_out or proof_err or "preuve absente")
         done.append(step["key"])
     return {
         "ok": True,
+        "status": "dry-run" if dry_run else "ok",
         "done": done,
+        "planned": planned,
+        "pending": [step["key"] for step in deferred],
+        "deferred": deferred,
         "outputs": outputs,
+        "proofs": proofs,
         "pending_verification": VERIFY_MINUTES,
         "dry_run": dry_run,
     }
+
+
+async def verify(runner, item: dict[str, Any], *, when: str | None = None) -> dict[str, Any]:
+    """Vérification différée : unité active ET processus vu sous son cgroup."""
+    step = next((s for s in steps_for(item, when=when) if s["key"] == "verify"), None)
+    if step is None:
+        return {
+            "ok": False,
+            "status": "failed",
+            "failed_step": "verify",
+            "detail": "étape verify absente du plan",
+            "rollback_proposed": [],
+        }
+    status, out, err = await runner(step["command"])
+    if status != 0:
+        return {
+            "ok": False,
+            "status": "failed",
+            "failed_step": "verify",
+            "detail": (out or err or "vérification en échec")[:400],
+            "rollback_proposed": [action["key"] for action in rollback_for(item, when=when)],
+        }
+    return {"ok": True, "status": "ok", "step": "verify", "output": out or ""}
 
 
 async def rollback(runner, item: dict[str, Any], *, when: str | None = None) -> dict[str, Any]:
