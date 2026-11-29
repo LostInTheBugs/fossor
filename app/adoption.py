@@ -47,7 +47,9 @@ SOLO_TIMEOUT = 120
 POOL_STOP_TIMEOUT = 30
 
 #: Répertoires balayés en lecture seule pour trouver un lanceur (HiveOS, rc.local).
-SEARCH_DIRS = ("/hive", "/hive-config", "/etc/rc.local", "/etc/systemd/system")
+SEARCH_DIRS = ("/hive/etc", "/hive/miners/custom", "/hive-config", "/etc/rc.local", "/etc/systemd/system")
+# Fichiers d'autostart HiveOS : HiveOS réapplique crontab.root au démarrage.
+HIVE_AUTOSTART = ("/hive/etc/crontab.root",)
 #: Processus système jamais présentés comme lanceur d'un mineur.
 SYSTEM_UNITS = ("cron.service", "crond.service", "atd.service", "systemd-user.service")
 
@@ -124,11 +126,25 @@ def parse_crontab(text: str) -> list[dict[str, Any]]:
 
 
 def parse_screens(text: str) -> list[str]:
-    return [
-        line.split("\t")[-1].strip()
-        for line in (text or "").splitlines()
-        if re.match(r"^\s*\d+\.\S+", line)
-    ]
+    """``697.wam`` — le jeton de session, jamais ``(Detached)``.
+
+    ``screen -ls`` sort ``\\t697.wam\\t(date)\\t(Detached)`` : prendre la
+    dernière colonne rendait toutes les sessions identiques et aucune ne
+    correspondait au binaire.
+    """
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        match = re.match(r"^\s*(\d+\.\S+)", line)
+        if match:
+            out.append(match.group(1))
+    return out
+
+
+def session_name(session: str) -> str:
+    """``697.wam`` → ``wam`` (nom utilisable par ``screen -S``)."""
+    text = str(session or "").strip()
+    head, sep, tail = text.partition(".")
+    return tail if sep and head.isdigit() else text
 
 
 def _script_path(args: str) -> str:
@@ -199,7 +215,7 @@ def parse_proc_info(text: str) -> dict[str, dict[str, str]]:
         if not current:
             continue
         for key, prefix in (("exe", "EXE "), ("cwd", "CWD "), ("unit", "UNIT "),
-                            ("ppid", "PPID "), ("cmd", "CMD ")):
+                            ("ppid", "PPID "), ("cmd", "CMD "), ("sty", "STY ")):
             if line.startswith(prefix):
                 facts[current][key] = line[len(prefix):].strip()
                 break
@@ -283,6 +299,48 @@ def unit_from_cgroup(text: str) -> str:
     return ""
 
 
+def _screen_of(proc: dict[str, Any], chain: Sequence[dict[str, Any]]) -> dict[str, str]:
+    """Preuve qu'un processus tourne dans un screen : STY, ou parent ``SCREEN``."""
+    sty = str(proc.get("sty") or "")
+    if sty:
+        return {"session": session_name(sty), "sty": sty, "source": "STY=" + sty}
+    for parent in chain:
+        text = str(parent.get("args") or "")
+        tokens = text.split()
+        head = tokens[0].rsplit("/", 1)[-1].lower() if tokens else ""
+        if head.startswith("screen"):
+            match = re.search(r"(?:^|\s)-[A-Za-z]*S\s+(\S+)", text)
+            return {
+                "session": session_name(match.group(1)) if match else "",
+                "sty": "",
+                "source": "parent " + str(parent.get("pid")) + " = SCREEN",
+            }
+    return {}
+
+
+def _boot_entry(
+    binary: str, args: str, chain_args: str,
+    mapping: dict[str, str], scripts: dict[str, str],
+) -> tuple[str, dict[str, Any], str, str, str] | None:
+    """Ligne de démarrage (cron ou autostart) qui lance le binaire ou son script."""
+    for owner, text in (mapping or {}).items():
+        for entry in parse_crontab(text):
+            command = entry["command"]
+            script = _script_path(command)
+            how = ""
+            if binary and re.search(r"(^|[\s/])" + re.escape(binary) + r"(\s|$)", command):
+                how = "binaire " + binary + " dans la ligne"
+            elif script and script in str(args or ""):
+                how = "script du processus"
+            elif script and script in (chain_args or ""):
+                how = "script dans la chaîne des parents"
+            elif script and binary and binary in (scripts.get(script) or ""):
+                how = "script lu sur l'hôte (" + script + ")"
+            if how:
+                return owner, entry, script, how, owner
+    return None
+
+
 def launcher_of(
     args: str,
     *,
@@ -295,6 +353,7 @@ def launcher_of(
     proc: dict[str, Any] | None = None,
     tree: Sequence[dict[str, Any]] = (),
     scripts: dict[str, str] | None = None,
+    autostart: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Lanceur réel du processus, prouvé par sa chaîne (cgroup, parents, cron).
 
@@ -329,6 +388,38 @@ def launcher_of(
                 "service", account, unit, unit=unit, verified=True,
                 reason=f"parent {parent.get('pid')} rattaché à {unit}",
             )
+
+    # 1 bis. Un screen : STY du processus ou parent « SCREEN », puis la ligne
+    # d'autostart qui l'a démarré (à commenter pour ne pas le relancer au boot).
+    screen_info = _screen_of(proc, chain)
+    if screen_info:
+        wanted = [n.lower() for n in (*names, *(hints or ())) if len(n) >= 3]
+        sessions = list(dict.fromkeys(
+            s for s in screens if any(w in s.lower() for w in wanted)
+        ))
+        session = screen_info["session"]
+        if session and not any(session_name(s) == session for s in sessions):
+            sessions.insert(0, session)
+        launcher = _launcher(
+            "screen", account, session or "session screen", verified=True,
+            reason="lancé dans un screen (" + screen_info["source"] + ")",
+        )
+        launcher.update({
+            "screen": session,
+            "screens": list(dict.fromkeys(session_name(s) for s in sessions)),
+            "sty": screen_info["sty"],
+        })
+        boot = _boot_entry(binary, args, chain_args, autostart or {}, scripts)
+        if boot:
+            owner, entry, script, how, _file = boot
+            launcher.update({
+                "cron_line": entry["line"],
+                "cron_file": owner,
+                "cron_account": "root",
+                "script": script,
+                "reason": launcher["reason"] + " ; démarrage au boot par « " + entry["line"] + " » (" + how + ")",
+            })
+        return launcher
 
     # 2. Cron : la ligne lance le binaire, ou un script dont le contenu le lance.
     weak: tuple[str, dict[str, Any], str] | None = None
@@ -369,11 +460,26 @@ def launcher_of(
             ),
         )
 
-    # 3. Écran détaché nommé comme le binaire.
+    # 2 bis. Autostart HiveOS : /hive/etc/crontab.root, réappliqué au démarrage.
+    boot = _boot_entry(binary, args, chain_args, autostart or {}, scripts)
+    if boot:
+        owner, entry, script, how, _file = boot
+        launcher = _launcher(
+            "cron @reboot" if entry["reboot"] else "cron", owner, entry["line"],
+            script=script, verified=True, schedule=entry["schedule"],
+            reason="autostart HiveOS " + owner + " : " + how,
+        )
+        launcher.update({"cron_file": owner, "cron_account": "root"})
+        return launcher
+
+    # 3. Écran détaché : nom de session, binaire ou indice du mineur.
+    wanted = [n.lower() for n in (*names, *(hints or ())) if len(n) >= 3]
     for session in screens:
-        if binary and binary in session:
-            return _launcher("screen", account, session, verified=True,
-                             reason=f"session screen nommée {binary}")
+        if any(w in session.lower() for w in wanted):
+            launcher = _launcher("screen", account, session_name(session), verified=True,
+                                 reason="session screen " + session + " (nom du mineur)")
+            launcher.update({"screen": session_name(session), "screens": [session_name(session)]})
+            return launcher
 
     # 4. Fichier de l'hôte qui lance le binaire (HiveOS, rc.local, unité tierce).
     for path, body in scripts.items():
@@ -1083,7 +1189,25 @@ def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[s
     commands: list[str] = []
     restores: list[dict[str, str]] = []
     labels: list[str] = []
-    if mode in ("cron", "cron @reboot"):
+    sessions = [str(s) for s in (launcher.get("screens") or []) if s]
+    if mode == "screen" and launcher.get("screen"):
+        sessions = list(dict.fromkeys([str(launcher["screen"]), *sessions]))
+    for session in sessions:
+        commands.append(f"sudo -n screen -S {_sq(session)} -X quit 2>/dev/null || true")
+        labels.append("screen " + session)
+    cron_file = _clean_path(str(launcher.get("cron_file") or ""))
+    cron_line = str(launcher.get("cron_line") or "")
+    if cron_file and cron_line:
+        backup = "/var/backups/fossor/" + cron_file.split("/")[-1] + "-" + when
+        expr = "s|^(" + re.escape(cron_line) + ")|# fossor-adoption " + when + " : \\1|"
+        commands += [
+            "sudo -n mkdir -p /var/backups/fossor",
+            f"sudo -n cp -p {_sq(cron_file)} {_sq(backup)}",
+            f"sudo -n sed -i -e {_sq(expr)} {_sq(cron_file)}",
+        ]
+        restores.append({"kind": "script", "account": account, "backup": backup, "target": cron_file})
+        labels.append("entrée de " + cron_file + " commentée")
+    if mode in ("cron", "cron @reboot") and not cron_file:
         backup = f"/var/backups/fossor/cron-{account}-{when}.cron"
         detail = str(launcher.get("detail") or "")
         if detail:
@@ -1330,8 +1454,18 @@ def rollback_for(item: dict[str, Any], *, when: str | None = None) -> list[dict[
         },
         {
             "key": "relaunch",
-            "label": "relance de l'ancien processus, commande absolue, même compte",
-            "command": _sudo(f"runuser -u {_sq(account)} -- sh -c {_sq(inner)}"),
+            "label": (
+                "relance de l'ancien mineur dans son screen d'origine"
+                if (item.get("launcher") or {}).get("mode") == "screen"
+                and (item.get("launcher") or {}).get("screen")
+                else "relance de l'ancien processus, commande absolue, même compte"
+            ),
+            "command": _sudo(
+                f"runuser -u {_sq(account)} -- screen -dmS {_sq(str((item.get('launcher') or {}).get('screen')))} {relaunch}"
+                if (item.get("launcher") or {}).get("mode") == "screen"
+                and (item.get("launcher") or {}).get("screen")
+                else f"runuser -u {_sq(account)} -- sh -c {_sq(inner)}"
+            ),
         },
     ]
     neutralize = next((s for s in steps if s["key"] == "neutralize"), None)
@@ -1584,6 +1718,7 @@ def _proc_command(pids: Sequence[str]) -> str:
         lines.append('echo "UNIT $( (sudo -n cat /proc/{p}/cgroup 2>/dev/null || cat /proc/{p}/cgroup 2>/dev/null) | tail -1 | sed \'s|.*/||\')"'.replace("{p}", p))
         lines.append('echo "PPID $( (sudo -n sed -n \'s/^PPid:[[:space:]]*//p\' /proc/{p}/status 2>/dev/null || sed -n \'s/^PPid:[[:space:]]*//p\' /proc/{p}/status 2>/dev/null) | head -1)"'.replace("{p}", p))
         lines.append('echo "CMD $( (sudo -n tr \'\\0\' \' \' < /proc/{p}/cmdline 2>/dev/null || tr \'\\0\' \' \' < /proc/{p}/cmdline 2>/dev/null) )"'.replace("{p}", p))
+        lines.append('echo "STY $( (sudo -n cat /proc/{p}/environ 2>/dev/null || cat /proc/{p}/environ 2>/dev/null) | tr \'\\0\' \'\\n\' | sed -n \'s/^STY=//p\' | head -1)"'.replace("{p}", p))
     return "sh -c " + _sq("\n".join(lines))
 
 
@@ -1618,15 +1753,17 @@ def _read_files_command(paths: Sequence[str]) -> str:
     return "sh -c " + _sq("\n".join(lines))
 
 
-def _search_command(names: Sequence[str]) -> str:
+def _search_command(names: Sequence[str], dirs: Sequence[str] = ()) -> str:
     wanted = [re.sub(r"[^A-Za-z0-9_.+-]", "", str(n)) for n in names if n]
     wanted = [n for n in wanted if len(n) >= 4]
     if not wanted:
         return ""
     args = " ".join("-e " + _sq(n) for n in wanted)
-    dirs = " ".join(SEARCH_DIRS)
+    where = " ".join(
+        dict.fromkeys([*SEARCH_DIRS, *(str(d) for d in dirs if str(d).startswith("/"))])
+    )
     return (
-        f"sudo -n grep -rls --binary-files=without-match {args} {dirs} 2>/dev/null | head -20 || true"
+        f"timeout 25 sudo -n grep -rls --binary-files=without-match {args} {where} 2>/dev/null | head -20 || true"
     )
 
 
@@ -1663,7 +1800,9 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
     par ``sudo -n`` ; si ``sudo -n`` échoue, le mineur est marqué « droits insuffisants ».
     """
     _status, ps_text, _err = await runner(PROBE_PS)
-    _status, screens, _err = await runner("screen -ls 2>/dev/null || true")
+    _status, screens, _err = await runner(
+        "screen -ls 2>/dev/null; sudo -n screen -ls 2>/dev/null || true"
+    )
     _status, units_text, _err = await runner(PROBE_UNITS)
     units = [line.split()[0] for line in (units_text or "").splitlines() if line.strip()]
     unit_files: dict[str, dict[str, str]] = {}
@@ -1711,8 +1850,11 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
     proc = parse_proc_info(proc_text)
     sudo_ok = "SUDO ok" in (proc_text or "")
 
+    autostart: dict[str, str] = {}
+    _s, hive_text, _e = await runner(_read_files_command(HIVE_AUTOSTART))
+    autostart = {path: body for path, body in parse_files(hive_text).items() if (body or "").strip()}
     script_paths: set[str] = set()
-    for text in crontabs.values():
+    for text in [*crontabs.values(), *autostart.values()]:
         for entry in parse_crontab(text):
             path = _script_path(entry["command"])
             if path:
@@ -1740,7 +1882,9 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
             wallets.append(_wallet_path(datadir))
             if absolute:
                 cli_dirs.append(absolute.rsplit("/", 1)[0])
-    search = _search_command(names)
+    search = _search_command(
+        names, [value.rsplit("/", 1)[0] for value in binaries.values() if "/" in value]
+    )
     if search:
         _s, found, _e = await runner(search)
         for line in (found or "").splitlines():
@@ -1813,6 +1957,7 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "unit_files": unit_files,
         "crontabs": crontabs,
         "crontabs_ok": crontabs_ok,
+        "autostart": autostart,
         "proc": proc,
         "scripts": scripts,
         "cli_ok": cli_ok,
@@ -1880,6 +2025,7 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             proc=facts,
             tree=tree,
             scripts=host["scripts"],
+            autostart=host["autostart"],
         )
         wallet_path = _wallet_path(str(miner.get("datadir") or "")) if str(miner.get("kind")) == "solo" else ""
         item = build_item(
