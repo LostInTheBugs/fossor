@@ -670,13 +670,17 @@ async def adopt_external_miner(
     dry_run = bool(data.get("dry_run", False))
     result = await A.apply(_adoption_runner(machine), item, dry_run=dry_run)
     if result.get("ok") and not dry_run:
-        A.finish_adoption(db, machine, item)
+        profile = A.persist_profile(
+            db, machine, item, outputs=result.get("outputs") or {}, actor="fred"
+        )
+        A.finish_adoption(db, machine, item, profile=profile)
         _audit(
             db,
             machine,
             "adopt",
             "ok",
-            f"{item['process']['name']} pid={item['pid']} unité={item['unit']['name']}",
+            f"{item['process']['name']} pid={item['pid']} unité={item['unit']['name']}"
+            + (f" profil #{profile.id}" if profile is not None else ""),
             actor="fred",
         )
     else:

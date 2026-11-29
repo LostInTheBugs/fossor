@@ -339,6 +339,15 @@ def status_plan(profile: dict[str, Any], unit: str, user: str) -> list[Step]:
                 allow_fail=True,
             )
         )
+    # Mineur sans API (profil CPU adopté, wam-miner) : le journal de l'unité
+    # est la seule source de hashrate.
+    steps.append(
+        Step(
+            "journal du service (hashrate)",
+            _sudo(user, "journalctl", "-u", unit, "-n", "200", "--no-pager"),
+            allow_fail=True,
+        )
+    )
     return steps
 
 
@@ -417,6 +426,21 @@ def parse_hashrate(text: str) -> float | None:
         return None
 
     return _walk(payload)
+
+
+_HASHRATE_UNITS = {"": 1.0, "k": 1e3, "m": 1e6, "g": 1e9, "t": 1e12, "p": 1e15}
+
+
+def parse_hashrate_text(text: str) -> float | None:
+    """Hashrate dans un journal de mineur (``2.4 kH/s``) — jamais un zéro."""
+    best: float | None = None
+    for match in re.finditer(r"(\d+(?:[.,]\d+)?)\s*([kKmMgGtTpP]?)\s*[Hh]/(?:s|S)", text or ""):
+        value = float(match.group(1).replace(",", ".")) * _HASHRATE_UNITS.get(
+            match.group(2).lower(), 1.0
+        )
+        if value > 0 and (best is None or value > best):
+            best = value
+    return best
 
 
 def _number(value: Any) -> float | None:
@@ -641,6 +665,7 @@ async def _status(
     active = ""
     pid = ""
     hashrate_text = ""
+    journal_text = ""
     for step in steps:
         result = await _run(machine, step)
         executed.append(step.command())
@@ -656,6 +681,8 @@ async def _status(
                 pid = candidate
         elif step.title.startswith("hashrate"):
             hashrate_text = result.get("stdout") or ""
+        elif step.title.startswith("journal du service"):
+            journal_text = result.get("stdout") or ""
 
     uptime_s: int | None = None
     if pid:
@@ -672,7 +699,7 @@ async def _status(
         "state": active or ("running" if running else "inactive"),
         "pid": int(pid) if pid else None,
         "uptime_s": uptime_s,
-        "hashrate_hs": parse_hashrate(hashrate_text),
+        "hashrate_hs": parse_hashrate(hashrate_text) or parse_hashrate_text(journal_text),
         "service": unit,
     }
 

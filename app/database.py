@@ -284,6 +284,7 @@ def init_db():
     _migrate_spec_vm_pve_columns()
     _migrate_miner_binary_columns()
     _migrate_miner_tty_wrapper()
+    _migrate_miner_profile_kind()
     _migrate_machine_name_typo()
     _migrate_spec_vm_hashrate_columns()
     _migrate_campaign_analysis_id()
@@ -400,6 +401,21 @@ def _migrate_campaign_execution_mode():
         "campaigns",
         "execution_mode",
         "execution_mode VARCHAR(10) NOT NULL DEFAULT 'host'",
+    )
+
+
+def _migrate_miner_profile_kind():
+    """Profil « pool » ou « solo » : type, démon, datadir, workers (§4.5)."""
+    _add_column_if_missing("miner_profiles", "kind", "kind VARCHAR(10) NOT NULL DEFAULT 'pool'")
+    _add_column_if_missing(
+        "miner_profiles", "node_binary", "node_binary VARCHAR(200) NOT NULL DEFAULT ''"
+    )
+    _add_column_if_missing(
+        "miner_profiles", "datadir", "datadir VARCHAR(200) NOT NULL DEFAULT ''"
+    )
+    _add_column_if_missing("miner_profiles", "workers", "workers INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(
+        "miner_profiles", "mining_cmdline", "mining_cmdline TEXT NOT NULL DEFAULT ''"
     )
 
 

@@ -456,6 +456,33 @@ def _version_from_path(binary: str) -> str:
     return ""
 
 
+_SOFTWARE_NAMES = ("srbminer", "lolminer", "bzminer", "xmrig")
+_WALLET_FLAGS = ("-u", "--user", "--wallet", "-w", "-O", "--userpass")
+
+
+def software_for(name: str) -> str:
+    """Logiciel Fossor reconnu ; tout autre mineur CPU/nœud est « custom »."""
+    low = str(name or "").lower()
+    for software in _SOFTWARE_NAMES:
+        if software in low:
+            return software
+    return "custom"
+
+
+def wallet_from_argv(argv: Sequence[str]) -> str:
+    """Adresse de pool lue dans l'argv réel (``-u``, ``--user``, ``-O user:pass``)."""
+    tokens = list(argv or [])
+    for index, token in enumerate(tokens):
+        if token in _WALLET_FLAGS and index + 1 < len(tokens):
+            value = tokens[index + 1]
+            return value.split(":", 1)[0] if token in ("-O", "--userpass") else value
+        for flag in _WALLET_FLAGS:
+            if token.startswith(flag + "="):
+                value = token.split("=", 1)[1]
+                return value.split(":", 1)[0] if flag in ("-O", "--userpass") else value
+    return ""
+
+
 def parse_ls_exec(text: str) -> dict[str, dict[str, str]]:
     """``ls -l`` par répertoire : nom -> mode des entrées exécutables (fichier ou lien)."""
     out: dict[str, dict[str, str]] = {}
@@ -529,8 +556,9 @@ def profile_for(miner: dict[str, Any]) -> dict[str, Any]:
     if not re.match(r"^\d+\.\d+", version or ""):
         version, source = "0.0.0", "inconnue"
     profile: dict[str, Any] = {
+        "kind": "solo" if solo else "pool",
         "name": f"{coin or 'Solo'} adopté" if solo else f"{miner.get('name') or software} adopté",
-        "software": software,
+        "software": software_for(str(miner.get("name") or software)) if not solo else "custom",
         "version": version,
         "version_source": source,
         "coin": coin,
@@ -704,6 +732,106 @@ def build_item(
         "_unit": unit,
         "verify_after_minutes": VERIFY_MINUTES,
     }
+
+
+def _digest(outputs: dict[str, Any] | None, key: str) -> str:
+    text = str((outputs or {}).get(key) or "").lower()
+    match = re.search(r"\b([a-f0-9]{64})\b", text)
+    return match.group(1) if match else ""
+
+
+def adopted_profile_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """Charge utile d'un profil Fossor réel, tirée de l'entrée adoptable.
+
+    Le binaire est celui que ``pool_steps`` copie sous ``/opt/fossor/miners`` ;
+    le gabarit reprend l'argv réel, donc un démarrage ultérieur par la route
+    ``/miner/start`` exécute exactement le même mineur.
+    """
+    profile = dict(item.get("profile") or {})
+    binary = str((item.get("process") or {}).get("binary") or "")
+    argv = list(item.get("_original_argv") or [])
+    if argv:
+        argv[0] = binary
+    software = str(profile.get("software") or "custom")
+    version = str(profile.get("version") or "0.0.0")
+    rel = binary.rsplit("/", 1)[-1] if binary else ""
+    installed = f"{INSTALL_ROOT}/{software}/{version}/{rel}" if rel else binary
+    cmdline = " ".join([installed] + [str(token) for token in argv[1:]]) if argv else ""
+    wallet = str(profile.get("wallet") or "") or wallet_from_argv(argv)
+    return {
+        "kind": "solo" if item.get("solo") else "pool",
+        "name": str(profile.get("name") or (item.get("process") or {}).get("name") or "adopté"),
+        "coin": str(profile.get("coin") or ""),
+        "wallet": wallet,
+        "pool": "solo" if item.get("solo") else str(profile.get("pool") or item.get("pool") or ""),
+        "software": software,
+        "binary_url": "",
+        "sha256": "",
+        "binary_path": rel or str(profile.get("node_binary") or ""),
+        "version": version,
+        "cmdline": cmdline,
+        "api_port": int(item.get("api_port") or 0),
+        "api_kind": "",
+        "execution_mode": "host",
+        "threads": int(item.get("threads") or 0),
+        "wallet_mode": "node_address" if item.get("solo") else "pool_address",
+    }
+
+
+def persist_profile(db, machine, item: dict[str, Any], *, outputs: dict[str, Any] | None = None,
+                    actor: str = "fred"):
+    """Crée le profil réel et l'installation après une adoption réussie.
+
+    Sans ``_original_argv`` (plan public, secrets retirés), rien n'est écrit :
+    le wallet et la commande ne se devinent pas.
+    """
+    import uuid as uuid_lib
+
+    from app.installations import installed_path, record_installation
+    from app.models import AuditLog, Device, MinerProfile, ProfileInstallation
+
+    if not item.get("adoptable") or not item.get("_original_argv"):
+        return None
+    payload = adopted_profile_payload(item)
+    name = str(payload.pop("name"))
+    existing = db.query(MinerProfile).filter(MinerProfile.name == name).first()
+    if existing is not None:
+        row = (
+            db.query(ProfileInstallation)
+            .filter(
+                ProfileInstallation.profile_id == existing.id,
+                ProfileInstallation.machine_id == machine.id,
+            )
+            .first()
+        )
+        if row is not None:
+            return existing
+        name = f"{name} ({machine.id})"
+    digest = _digest(outputs, "binary")
+    payload["sha256"] = digest
+    profile = MinerProfile(uuid=str(uuid_lib.uuid4()), enabled=True, name=name, **payload)
+    db.add(profile)
+    db.commit()
+    db.refresh(profile)
+    record_installation(db, profile, machine, digest, installed_path(profile), "adopted")
+    kind = str((item.get("process") or {}).get("kind") or "")
+    if not item.get("solo") and kind == "cpu":
+        for device in db.query(Device).filter(
+            Device.machine_id == machine.id, Device.kind == "cpu"
+        ).all():
+            device.occupied_external = False
+            device.occupied_by = "fossor_default"
+    db.add(
+        AuditLog(
+            actor=actor,
+            action="profil adopté",
+            object_ref=f"profil #{profile.id} · {machine.name}",
+            result="ok",
+            output=f"{payload['coin']} · {name}",
+        )
+    )
+    db.commit()
+    return profile
 
 
 def _neutralize(item: dict[str, Any], when: str) -> tuple[list[str], list[dict[str, str]], list[str]]:
@@ -1000,6 +1128,7 @@ async def apply(
         raise AdoptionError(item.get("blocked_reason") or "adoption impossible")
     steps = steps_for(item, when=when)
     done: list[str] = []
+    outputs: dict[str, str] = {}
     for step in steps:
         if step.get("kind") in ("db", "deferred", "skip"):
             done.append(step["key"])
@@ -1008,6 +1137,7 @@ async def apply(
             done.append(step["key"])
             continue
         status, out, err = await runner(step["command"])
+        outputs[step["key"]] = out or ""
         if status != 0:
             rolled = await rollback(runner, item, when=when)
             return {
@@ -1015,10 +1145,17 @@ async def apply(
                 "failed_step": step["key"],
                 "detail": (err or out or "")[:400],
                 "done": done,
+                "outputs": outputs,
                 "rollback": rolled,
             }
         done.append(step["key"])
-    return {"ok": True, "done": done, "pending_verification": VERIFY_MINUTES, "dry_run": dry_run}
+    return {
+        "ok": True,
+        "done": done,
+        "outputs": outputs,
+        "pending_verification": VERIFY_MINUTES,
+        "dry_run": dry_run,
+    }
 
 
 async def rollback(runner, item: dict[str, Any], *, when: str | None = None) -> dict[str, Any]:
@@ -1032,7 +1169,7 @@ async def rollback(runner, item: dict[str, Any], *, when: str | None = None) -> 
     return {"ok": True, "played": played}
 
 
-def finish_adoption(db, machine, item: dict[str, Any]) -> None:
+def finish_adoption(db, machine, item: dict[str, Any], profile=None) -> None:
     """Bascule d'occupation après succès : ``fossor_default``, minage inchangé."""
     from app.devices import mark_external_devices
 
@@ -1047,6 +1184,15 @@ def finish_adoption(db, machine, item: dict[str, Any]) -> None:
         if device.occupied_external:
             device.occupied_external = False
             device.occupied_by = "fossor_default"
+    if profile is not None and str(getattr(profile, "kind", "") or "") == "pool":
+        for device in devices:
+            if str(getattr(device, "kind", "")) != "cpu":
+                continue
+            if getattr(device, "present", True) and (
+                device.occupied_external or getattr(device, "default_token_id", None)
+            ):
+                device.occupied_external = False
+                device.occupied_by = "fossor_default"
     db.commit()
 
 

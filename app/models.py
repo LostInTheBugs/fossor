@@ -145,8 +145,16 @@ class MinerProfile(Base):
     binary_size: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Type du dépôt, détecté aux octets magiques : elf, tar.gz, tar.xz, zip.
     binary_kind: Mapped[str] = mapped_column(String(10), default="", server_default="")
-    # ``file`` = wallet local à sauvegarder ; ``pool_address`` = adresse seule.
+    # ``file`` = wallet local à sauvegarder ; ``pool_address`` = adresse seule ;
+    # ``node_address`` = adresse de minage externe d'un nœud solo (jamais affichée).
     wallet_mode: Mapped[str] = mapped_column(String(16), default="file", server_default="file")
+    # 2026.12.001 : ``pool`` = mineur GPU/CPU piloté par une unité ; ``solo`` =
+    # nœud (démon, datadir, adresse de minage externe, workers, commande).
+    kind: Mapped[str] = mapped_column(String(10), default="pool", server_default="pool")
+    node_binary: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    datadir: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    workers: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    mining_cmdline: Mapped[str] = mapped_column(Text, default="", server_default="")
     execution_mode: Mapped[str] = mapped_column(String(10), default="host")
     threads: Mapped[int] = mapped_column(Integer, default=0)
     # Nom de worker/RIG du gabarit ; vide = nom de la machine.

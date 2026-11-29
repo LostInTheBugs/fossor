@@ -47,6 +47,11 @@ PROFILE_FIELDS = (
     "worker",
     "cpu_governor",
     "tty_wrapper",
+    "kind",
+    "node_binary",
+    "datadir",
+    "workers",
+    "mining_cmdline",
     "enabled",
 )
 
@@ -68,6 +73,14 @@ def default_profile_id(db: Session) -> int | None:
 
 def profile_to_dict(profile: MinerProfile) -> dict:
     data = {field: getattr(profile, field) for field in PROFILE_FIELDS}
+    if str(getattr(profile, "kind", "") or "") == "solo":
+        # Un nœud solo porte une adresse de minage externe : traitée comme un
+        # wallet, jamais renvoyée en clair, et sa commande est masquée.
+        from app.external_miners import mask_command as _mask_command
+
+        data["wallet"] = _mask_wallet(str(profile.wallet or ""))
+        data["wallet_masked"] = True
+        data["mining_cmdline"] = _mask_command(str(profile.mining_cmdline or ""), max_len=300)
     data.update(
         {
             "id": profile.id,
