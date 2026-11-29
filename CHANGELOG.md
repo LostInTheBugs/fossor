@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026.11.040 — 2026-11-29
+
+### Duplication de profil
+
+- **Copie physique du binaire** : dupliquer un profil de mineur vers une autre machine copie réellement le binaire stocké (SHA256 vérifié de bout en bout) ; une source corrompue répond `409` au lieu de produire un profil cassé.
+- **Profil démarrable immédiatement** : le profil dupliqué est installé sur la machine cible et peut être lancé tout de suite, sans import manuel ni redémarrage de l'application.
+
+### Installations
+
+- **Un import de binaire ne crée plus d'installation** sur la machine source : seul le dépôt du fichier est enregistré.
+- **Un démarrage réel enregistre l'installation** : c'est le lancement effectif du profil qui crée la ligne d'installation, avec sa machine et son unité.
+
+### Collecte
+
+- **Un token par défaut ne fait plus lire le port du profil d'une autre machine** : le profil rattaché au token est désormais résolu sur la machine concernée, et non par un identifiant global qui pouvait coïncider avec un profil local.
+- Effet : plus de faux « API du mineur injoignable » ni de hashrate absent quand le token par défaut visait un profil d'une autre machine.
+
+## 2026.11.039 — 2026-11-29
+
+### Profils de mineur
+
+- **Dupliquer un profil de mineur** vers une autre machine (bouton + `POST /api/miner/profiles/{id}/duplicate`) : worker recalculé, wallet copié mais jamais renvoyé, aucune installation ni lancement.
+
+### Tokens par défaut
+
+- **Token par défaut « par modèle »** : appliqué aussi aux devices déjà présents.
+- **Avertissement** « token par défaut sans profil de mineur » sur Machines et dans la santé.
+
+## 2026.11.038 — 2026-11-24
+
+### Pilotage réel des ASIC
+
+- **Un ASIC s'arme comme une machine** : son périmètre réel se limite au redémarrage du watchdog et au bouton manuel, sans campagne ni boost.
+- **Redémarrage AxeOS réel** (`POST /api/system/restart`), suivi d'une vérification : l'ASIC coupe puis revient, `uptime_s` repart de zéro, domaines et hashrate sont relus.
+- **IceRiver et cgminer** : notification seule.
+- La vérification après redémarrage tourne en tâche de fond, sans jamais bloquer l'application.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
