@@ -401,7 +401,8 @@ const powerPanelHTML=(m)=>{
     <input type="number" data-assign-split="${d.id}" value="${d.split_w!=null?d.split_w:75}" min="0" max="600" style="width:72px" title="Part prise sur le slot/riser (PSU 1) ; le reste sur PSU 2"> W slot/riser
     <button class="btn sm outline" onclick="assignPsu(${d.id},${m.id})">Affecter</button>
   </div>`).join('');
-  const summary=`<div id="psuSummary-${m.id}" style="font-size:12px;margin-bottom:6px">⚡ <b>${p.total_wall_w==null?'—':Math.round(p.total_wall_w)+' W à la prise'}</b>${p.psus.length?' · '+p.worst_load_pct+' %':''} · <a href="/followup#psu" style="color:#4f8cff">Suivi → Alimentations</a></div>`;
+  const hp=HPOWER[m.uuid]||{};
+  const summary=`<div id="psuSummary-${m.id}" style="font-size:12px;margin-bottom:6px">⚡ <b>${hp.wall_power_w==null?'—':Math.round(hp.wall_power_w)+' W à la prise'}</b>${hp.worst_load_pct!=null?' · PSU '+hp.worst_load_pct+' %':''} · <a href="/followup#psu" style="color:#4f8cff">Suivi → Alimentations</a></div>`;
   const alerts='';
   return `<div style="margin-top:10px"><div class="dev-head"><b>⚡ Alimentations</b><button class="btn sm outline" onclick="detectInventory(${m.id})">🔎 Détecter l'inventaire</button></div>
     ${summary}${bars||'<div class="empty" style="padding:6px">Aucune alimentation — la puissance à la prise vaut alors la charge DC.</div>'}
@@ -472,7 +473,7 @@ const detectInventory=async(id)=>{
   toast('Inventaire détecté : '+(d.detected.counts.storage+d.detected.counts.cards+d.detected.counts.ram)+' composant(s)');
   await refreshPower(id);
 };
-let LIVE={};
+let LIVE={},HPOWER={};
 // Même règle de seuils que le tableau de bord (H/s → PH/s).
 const hsText=(hs)=>{
   if(hs===null||hs===undefined||hs==='')return '—';
@@ -734,6 +735,8 @@ const loadMachines=async()=>{
     LIVE={};
     (Array.isArray(live)?live:[]).forEach(x=>{if(x.uuid)LIVE[x.uuid]=x;});
   }catch(e){LIVE={};}
+  // Résumé de puissance : mêmes champs que /api/health/power (une seule fonction).
+  try{const hp=await api('/api/health/power');HPOWER={};((hp&&hp.machines)||[]).forEach(x=>{if(x.uuid)HPOWER[x.uuid]=x;});}catch(e){HPOWER={};}
   try{const s=await api('/api/power/settings');HIDE_IGPU=!!(s&&s.hide_integrated_gpus);}catch(e){HIDE_IGPU=true;}
   tbody.innerHTML=data.map(m=>{
     const usageChips={cpu:'cpu',gpu:'gpu',both:'both',none:'none'};
@@ -741,7 +744,7 @@ const loadMachines=async()=>{
     const authLabel={password:'Mdp',fossor_key:'Clé Fossor',provision:'Préparation',provision_pending:'À préparer'}[m.auth_type]||m.auth_type;
     const isHiveos=(m.os_kind==='hiveos'||m.os_kind_detected==='hiveos');
     return `<tr>
-      <td><b>${m.name}</b>${(LIVE[m.uuid]&&(LIVE[m.uuid].wall_power_w||LIVE[m.uuid].total_power_w))?`<div class="mono" style="font-size:10px">${Math.round(LIVE[m.uuid].wall_power_w||LIVE[m.uuid].total_power_w)} W à la prise${LIVE[m.uuid].worst_psu_load_pct?' · PSU '+LIVE[m.uuid].worst_psu_load_pct+' %':''}</div>`:''}${m.default_token_warning?`<div class="miner-alert" data-default-token-warning="1">⚠️ ${wdEsc(m.default_token_warning)}</div>`:''}</td>
+      <td><b>${m.name}</b>${(HPOWER[m.uuid]&&HPOWER[m.uuid].wall_power_w!=null)?`<div class="mono" style="font-size:10px">${Math.round(HPOWER[m.uuid].wall_power_w)} W à la prise${HPOWER[m.uuid].worst_load_pct!=null?' · PSU '+HPOWER[m.uuid].worst_load_pct+' %':''}</div>`:''}${m.default_token_warning?`<div class="miner-alert" data-default-token-warning="1">⚠️ ${wdEsc(m.default_token_warning)}</div>`:''}</td>
       <td class="mono">${m.host}</td>
       <td>${m.ssh_port}</td>
       <td>${m.ssh_user}</td>
