@@ -72,8 +72,23 @@ def test_noeud_adoptable_et_deux_unites():
 def test_noeud_sans_daemon_en_type_simple():
     content = item()["_unit"]["content"]
     assert "Type=simple" in content
-    assert "-daemon" not in content
-    assert "ExecStart=/root/korsh/bin/korshd -datadir=/root/korsh/data" in content
+    # « -daemon » seul est retiré, mais le premier plan est forcé : la conf du
+    # nœud (korsh.conf, daemon=1) ne doit jamais détacher le processus.
+    assert "-daemon=0" in content
+    assert " -daemon\n" not in content and " --daemon\n" not in content
+    assert "ExecStart=/root/korsh/bin/korshd -datadir=/root/korsh/data -daemon=0" in content
+
+
+def test_noeud_force_le_premier_plan_malgre_daemon_dans_la_conf():
+    """Cas réel 2026.11.044 : korsh.conf contient daemon=1.
+
+    L'unité doit porter ``-daemon=0`` pour que la valeur de la conf soit
+    écrasée ; sans ce drapeau le démon se détache, systemd voit un exit 0 et
+    tue le processus (l'ancien korshd restait seul, pid 4063).
+    """
+    content = item()["_unit"]["content"]
+    assert content.count("-daemon=0") == 1
+    assert "Type=simple" in content
 
 
 def test_unite_de_minage_depend_du_noeud_et_reprend_le_script():

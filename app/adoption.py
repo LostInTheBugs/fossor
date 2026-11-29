@@ -1006,7 +1006,19 @@ def build_item(
         # « -daemon » est retiré (le CLI, le datadir et l'API RPC sont inchangés) ;
         # Type=forking + PIDFile serait l'autre option, mais le PIDFile du
         # datadir n'existe qu'après le fork et un démon mort le laisse périmé.
-        unit_argv = [token for token in unit_argv if token not in ("-daemon", "--daemon")]
+        # La conf du nœud peut elle-même dire ``daemon=1`` (korsh.conf) : un
+        # simple retrait du drapeau ne suffit pas, le démon se détacherait
+        # encore, l'unité sortirait en 0 et systemd tuerait le processus.
+        # ``-daemon=0`` force le premier plan quelle que soit la conf.
+        unit_argv = [
+            token
+            for token in unit_argv
+            if token not in ("-daemon", "--daemon")
+            and not token.lower().startswith(("-daemon=", "--daemon="))
+        ]
+        daemon_name = str(mining.get("daemon") or binary.rsplit("/", 1)[-1]).lower()
+        if daemon_name in ("bitcoind", "korshd") or daemon_name.endswith("coind"):
+            unit_argv.append("-daemon=0")
     elif installed_binary and unit_argv:
         unit_argv[0] = installed_binary
     unit = unit_for(profile, unit_argv, user=unit_user, cwd=workdir)

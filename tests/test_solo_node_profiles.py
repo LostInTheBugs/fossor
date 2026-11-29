@@ -133,9 +133,11 @@ async def test_unite_reprend_la_commande_reelle_de_bigcoin_start():
     plan = await _plan()
     item = plan["miners"][0]
     # Démon : la ligne lue dans bigcoin-start.sh, en chemin absolu, sans le
-    # drapeau « -daemon » (Type=simple : systemd supervise le processus).
-    assert f"ExecStart={DIR}/bitcoind -datadir={DATADIR}" in item["unit"]["content"]
-    assert "-daemon" not in item["unit"]["content"]
+    # drapeau « -daemon » mais avec « -daemon=0 » (la conf peut dire daemon=1 ;
+    # Type=simple exige le premier plan quoi qu'il arrive).
+    assert f"ExecStart={DIR}/bitcoind -datadir={DATADIR} -daemon=0" in item["unit"]["content"]
+    assert " -daemon\n" not in item["unit"]["content"]
+    assert " --daemon\n" not in item["unit"]["content"]
     assert "Type=simple" in item["unit"]["content"]
     # Minage : boucle dédiée, adresse masquée dans la revue, complète dans l'unité réelle.
     assert item["mine_unit"] is not None
