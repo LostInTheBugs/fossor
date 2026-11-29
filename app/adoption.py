@@ -541,6 +541,30 @@ def mask_args(args: str) -> str:
     return mask_command(args, max_len=600)
 
 
+def _mask_text(text: str, addresses: Sequence[str]) -> str:
+    """Une chaîne du plan : adresses connues remplacées, puis masquage argv."""
+    masked = text
+    for address in addresses:
+        if address and len(address) >= 8:
+            masked = masked.replace(address, truncate_wallet(address))
+    return mask_args(masked)
+
+
+def _mask_tree(value: Any, addresses: Sequence[str]) -> Any:
+    """Parcours récursif : aucun champ du plan public ne porte une adresse.
+
+    ``existing_unit.exec_start`` (contenu d'une unité antérieure) était renvoyé
+    tel quel et fuyait l'adresse complète (constat prod 2026.11.043).
+    """
+    if isinstance(value, str):
+        return _mask_text(value, addresses)
+    if isinstance(value, list):
+        return [_mask_tree(item, addresses) for item in value]
+    if isinstance(value, dict):
+        return {key: _mask_tree(item, addresses) for key, item in value.items()}
+    return value
+
+
 def _wallet_path(datadir: str) -> str:
     return (datadir.rstrip("/") + "/wallet.dat") if datadir else ""
 
@@ -1130,6 +1154,17 @@ def build_item(
         "mining_command_masked": mask_solo_command(
             str(mining.get("mining_command") or ""), str(mining.get("address") or "")
         ),
+        "_addresses": [
+            value
+            for value in dict.fromkeys(
+                (
+                    str(mining.get("address") or ""),
+                    wallet_from_argv(argv),
+                    wallet_from_argv(argv).split(".")[0],
+                )
+            )
+            if value
+        ],
         "_solo_address": str(mining.get("address") or ""),
         "_mining_command": str(mining.get("mining_command") or ""),
         "_mine_unit": mine_unit,
@@ -2176,7 +2211,10 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
         else:
             # Le plan public ne porte ni unité réelle, ni adresse de nœud, ni
             # commande de minage en clair — y compris dans le profil proposé.
+            addresses = [str(value) for value in item.pop("_addresses", []) or []]
             address = str(item.pop("_solo_address", "") or "")
+            if address and address not in addresses:
+                addresses.append(address)
             if address:
                 proposed = dict(item.get("profile") or {})
                 proposed["wallet"] = truncate_wallet(address)
@@ -2187,6 +2225,7 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             item.pop("_unit", None)
             item.pop("_mine_unit", None)
             item.pop("_mining_command", None)
+            item = _mask_tree(item, addresses)
         items.append(item)
     return {
         "machine": {
