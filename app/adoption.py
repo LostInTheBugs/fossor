@@ -469,7 +469,11 @@ def launcher_of(
             script=script, verified=True, schedule=entry["schedule"],
             reason="autostart HiveOS " + owner + " : " + how,
         )
-        launcher.update({"cron_file": owner, "cron_account": "root"})
+        wanted = [n.lower() for n in (*names, *(hints or ())) if len(n) >= 3]
+        related = list(dict.fromkeys(
+            session_name(s) for s in screens if any(w in s.lower() for w in wanted)
+        ))
+        launcher.update({"cron_file": owner, "cron_account": "root", "screens": related})
         return launcher
 
     # 3. Écran détaché : nom de session, binaire ou indice du mineur.
@@ -603,7 +607,7 @@ _ADDRESS_RE = re.compile(
     r"(?:demowallet[0-9A-Za-z]{8,}"
     r"|0x[0-9a-fA-F]{40,64}"
     r"|bc1[0-9a-z]{20,70}"
-    r"|[13][1-9A-HJ-NP-Za-km-z]{25,40})"
+    r"|[13S][1-9A-HJ-NP-Za-km-z]{25,40})"
 )
 
 
@@ -638,10 +642,16 @@ def solo_mining(
     daemon_source = ""
     mining_command = ""
     mining_source = ""
+    mining_script = ""
     address = ""
     for path, body in (scripts or {}).items():
+        child = ""
         for raw in str(body or "").splitlines():
             line = raw.strip()
+            if line.startswith("# --- ") and line.endswith("---"):
+                # Script lu par Fossor et recollé ici : le vrai fichier est nommé.
+                child = line[len("# --- "):].split(" (")[0].strip()
+                continue
             if not line or line.startswith("#") or line.startswith("FILE ") or line == "EOFILE":
                 continue
             line = line.strip("&; ")
@@ -659,8 +669,14 @@ def solo_mining(
             looks_mining = any(verb in line.lower() for verb in MINING_VERBS)
             # La boucle de minage est une ligne de *CLI* ; la ligne du démon
             # n'est jamais transformée en boucle (elle serait relancée).
-            if cli_base and head == cli_base and looks_mining and not mining_command:
-                mining_command, mining_source = line, path
+            if (
+                cli_base and looks_mining and not mining_command
+                and (head == cli_base or cli_base in line)
+            ):
+                # « OUT=$(timeout 180 korsh-cli generatetoaddress …) » : la
+                # boucle est dans une substitution, pas en tête de ligne.
+                mining_command, mining_source = line, (child or path)
+                mining_script = child
                 address = find_address(line)
             if not address and base and head == base:
                 address = find_address(line)
@@ -687,6 +703,7 @@ def solo_mining(
         "daemon_source": daemon_source,
         "mining_command": mining_command,
         "mining_source": mining_source,
+        "mining_script": mining_script,
         "address": address,
         "workers": workers,
         "reason": reason,
@@ -790,7 +807,10 @@ def profile_for(miner: dict[str, Any]) -> dict[str, Any]:
     return profile
 
 
-def unit_for(profile: dict[str, Any], argv: Sequence[str], *, user: str, cwd: str = "") -> dict[str, Any]:
+def unit_for(
+    profile: dict[str, Any], argv: Sequence[str], *, user: str, cwd: str = "",
+    depends_on: str = "", restart_sec: int = 10,
+) -> dict[str, Any]:
     """Unité systemd proposée : même argv absolu, même compte que le processus."""
     name = f"{UNIT_PREFIX}{slug(str(profile['name']))}.service"
     exec_start = " ".join(_sq(token) for token in argv)
@@ -801,6 +821,11 @@ def unit_for(profile: dict[str, Any], argv: Sequence[str], *, user: str, cwd: st
         "[Unit]",
         f"Description={description}",
         "After=network-online.target",
+    ]
+    if depends_on:
+        # Le minage ne démarre qu'avec le nœud et s'arrête avec lui.
+        lines += ["After=" + depends_on, "BindsTo=" + depends_on]
+    lines += [
         "Wants=network-online.target",
         "",
         "[Service]",
@@ -812,7 +837,7 @@ def unit_for(profile: dict[str, Any], argv: Sequence[str], *, user: str, cwd: st
     lines += [
         f"ExecStart={exec_start}",
         "Restart=on-failure",
-        "RestartSec=10",
+        f"RestartSec={restart_sec}",
         "KillSignal=SIGTERM",
         "TimeoutStopSec=30",
         "StandardOutput=journal",
@@ -890,6 +915,12 @@ def build_item(
     # La commande réelle du démon vient du script lu (bigcoin-start.sh), pas
     # d'une supposition : c'est elle que l'unité Fossor reprend.
     unit_argv = list(mining.get("daemon_argv") or argv)
+    if solo:
+        # Type=simple : systemd supervise le démon, qui ne doit pas se détacher.
+        # « -daemon » est retiré (le CLI, le datadir et l'API RPC sont inchangés) ;
+        # Type=forking + PIDFile serait l'autre option, mais le PIDFile du
+        # datadir n'existe qu'après le fork et un démon mort le laisse périmé.
+        unit_argv = [token for token in unit_argv if token not in ("-daemon", "--daemon")]
     unit = unit_for(profile, unit_argv, user=unit_user, cwd=workdir)
     # Revue : l'unité montrée à l'opérateur ne contient jamais le mot de passe,
     # mais garde le chemin absolu du binaire réel.
@@ -905,13 +936,24 @@ def build_item(
     mine_unit = None
     if solo and mining.get("mining_command") and mining.get("daemon_argv"):
         loop = "while :; do " + str(mining["mining_command"]) + "; sleep 30; done"
+        mine_script = str(mining.get("mining_script") or "")
+        # Le script d'origine est repris tel quel quand Fossor l'a lu : il lit
+        # lui-même l'adresse dans son fichier (mining-address.txt), qui n'entre
+        # donc ni dans l'unité, ni dans le plan.
+        mine_args = ["/bin/sh", mine_script] if mine_script else ["/bin/sh", "-c", loop]
         mine_profile = {"name": str(profile["name"]) + " mine", "coin": profile.get("coin") or "?"}
-        mine_unit = unit_for(mine_profile, ["/bin/sh", "-c", loop], user=unit_user, cwd=workdir)
+        mine_unit = unit_for(
+            mine_profile, mine_args, user=unit_user, cwd=workdir,
+            depends_on=unit["name"], restart_sec=30,
+        )
         mine_review = unit_for(
             mine_profile,
-            ["/bin/sh", "-c", mask_solo_command(loop, str(mining.get("address") or ""))],
+            ["/bin/sh", mine_script]
+            if mine_script
+            else ["/bin/sh", "-c", mask_solo_command(loop, str(mining.get("address") or ""))],
             user=unit_user,
             cwd=workdir,
+            depends_on=unit["name"], restart_sec=30,
         )
         mine_unit = {**mine_unit, "review": mine_review["content"]}
 

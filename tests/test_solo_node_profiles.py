@@ -132,8 +132,11 @@ async def test_noeud_sans_wallet_mais_adresse_externe_est_adopte():
 async def test_unite_reprend_la_commande_reelle_de_bigcoin_start():
     plan = await _plan()
     item = plan["miners"][0]
-    # Démon : la ligne lue dans bigcoin-start.sh, en chemin absolu.
-    assert f"ExecStart={DIR}/bitcoind -datadir={DATADIR} -daemon" in item["unit"]["content"]
+    # Démon : la ligne lue dans bigcoin-start.sh, en chemin absolu, sans le
+    # drapeau « -daemon » (Type=simple : systemd supervise le processus).
+    assert f"ExecStart={DIR}/bitcoind -datadir={DATADIR}" in item["unit"]["content"]
+    assert "-daemon" not in item["unit"]["content"]
+    assert "Type=simple" in item["unit"]["content"]
     # Minage : boucle dédiée, adresse masquée dans la revue, complète dans l'unité réelle.
     assert item["mine_unit"] is not None
     assert item["mine_unit"]["name"] == "fossor-miner-bcc-adopt-mine.service"
