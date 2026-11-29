@@ -25,7 +25,7 @@ from typing import Any, Sequence
 
 from app.hw_parser import norm_bus
 
-SECTIONS = ("HIVE_STAT", "HIVE_GPU", "NVSMI", "PS_MINERS", "UPTIME")
+SECTIONS = ("HIVE_STAT", "HIVE_GPU", "NVSMI", "PS_MINERS", "PROC_UNIT", "UPTIME")
 
 _HS_UNITS: dict[str, float] = {
     "": 1.0,
@@ -267,6 +267,7 @@ def parse_ps_miners(
     coin_tickers: Sequence[str] | None = None,
     coin_names: dict[str, str] | None = None,
     coin_aliases: dict[str, str] | None = None,
+    proc_units: str = "",
 ) -> dict[str, Any]:
     """Running miners from ``ps -eo user:32,pid,pcpu,etimes,args``.
 
@@ -284,6 +285,7 @@ def parse_ps_miners(
         coin_tickers=coin_tickers,
         coin_names=coin_names,
         coin_aliases=coin_aliases,
+        proc_units=proc_units,
     )
     return {
         "miner": result["miners"][0]["binary"] if result["miners"] else "",
@@ -399,6 +401,7 @@ def parse_collect_stats(
         coin_tickers=coin_tickers,
         coin_names=coin_names,
         coin_aliases=coin_aliases,
+        proc_units=sections["PROC_UNIT"],
     )
     uptime = parse_uptime(sections["UPTIME"])
 

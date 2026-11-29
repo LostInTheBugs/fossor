@@ -757,6 +757,7 @@ def detect_running_miners(
     coin_tickers: Iterable[str] | None = None,
     coin_names: dict[str, str] | None = None,
     coin_aliases: dict[str, str] | None = None,
+    proc_units: str = "",
 ) -> dict[str, Any]:
     """Running miners of one machine, deduplicated and grouped by coin.
 
@@ -770,6 +771,7 @@ def detect_running_miners(
     from app.coins import coin_for_algo, coin_for_pool
 
     rows = [row for row in parse_ps_rows(section) if _is_real_row(row)]
+    units = parse_proc_units(proc_units)
     solo = detect_solo_miners(rows, coin_names)
     solo_pids: set[int] = set()
     for entry in solo:
@@ -820,6 +822,7 @@ def detect_running_miners(
                 "elapsed_s": row.get("elapsed_s"),
                 "api_port": None,
                 "cmd": mask_command(target),
+                "unit": units.get(int(row.get("pid") or 0), ""),
                 "coin": "",
                 "count": 0,
                 "_direct": 0,
@@ -830,6 +833,9 @@ def detect_running_miners(
         group["_total"] += 1
         if not launcher:
             group["_direct"] += 1
+        unit = units.get(int(row.get("pid") or 0), "")
+        if unit and not group.get("unit"):
+            group["unit"] = unit
         cpu = row.get("cpu_pct")
         if cpu is not None and (group["cpu_pct"] is None or cpu > group["cpu_pct"]):
             # The busiest process is the one that really mines.
@@ -896,10 +902,29 @@ def detect_running_miners(
     }
 
 
+def parse_proc_units(section: str) -> dict[int, str]:
+    """``### PROC_UNIT`` → {pid: unité systemd} (dernière ligne de cgroup).
+
+    Un processus HiveOS lancé par une unité ``fossor-miner-*`` garde son
+    chemin d'origine (``/root/...``) : sans cette table, la collecte ne voit
+    aucun marqueur Fossor et le classe « externe ».
+    """
+    units: dict[int, str] = {}
+    for line in (section or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        unit = parts[-1]
+        if unit:
+            units[int(parts[0])] = unit
+    return units
+
+
 def detect_external_miners(
     compute_section: str,
     ps_section: str = "",
     patterns: Sequence[dict[str, str]] | None = None,
+    proc_units: str = "",
 ) -> list[dict[str, Any]]:
     """Merge compute apps and process list into external miner entries.
 
@@ -908,6 +933,7 @@ def detect_external_miners(
     ``algorithm``, ``pool``, ``threads`` and ``cmd`` (masked/truncated).
     """
     rows = {row["pid"]: row for row in parse_ps_rows(ps_section) if row["pid"]}
+    units = parse_proc_units(proc_units)
     ps_lines = _ps_lines(ps_section)
     results: list[dict[str, Any]] = []
 
@@ -921,6 +947,8 @@ def detect_external_miners(
         results.append(
             {
                 **app,
+                "unit": units.get(int(app["pid"]), "")
+                if str(app.get("pid") or "").isdigit() else "",
                 "miner_name": parsed["name"],
                 "kind": "gpu",
                 "user": row.get("user", ""),
@@ -949,6 +977,7 @@ def detect_external_miners(
             {
                 "pid": row.get("pid"),
                 "process_name": line.split()[0].split("/")[-1],
+                "unit": units.get(int(row.get("pid") or 0), ""),
                 "gpu_id": None,
                 "used_memory_mb": None,
                 "miner_name": parsed["name"],

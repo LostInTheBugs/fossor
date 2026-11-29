@@ -251,7 +251,7 @@ def is_fossor_process(entry: dict[str, Any]) -> bool:
     ne dit rien : depuis la 021 les unités tournent sous ``fossor``.
     """
     text = " ".join(
-        str(entry.get(key) or "") for key in ("cmd", "binary", "process_name", "name")
+        str(entry.get(key) or "") for key in ("cmd", "binary", "process_name", "name", "unit", "cgroup")
     )
     return any(marker in text for marker in _fossor_markers())
 

@@ -1087,6 +1087,10 @@ def build_item(
         facts = dict((unit_files or {}).get(unit["name"]) or {})
         body = str(facts.get("body") or "")
         same = _same_miner_unit(body, unit["content"])
+        launch_text = " ".join(
+            str(launcher.get(key) or "") for key in ("unit", "detail", "reason")
+        )
+        launched_by_it = mode == "service" and unit["name"] in launch_text
         existing_unit = {
             "name": unit["name"],
             "path": unit["path"],
@@ -1106,15 +1110,47 @@ def build_item(
                 f"{existing_unit['active'] or 'activité inconnue'}) : reprise à l'identique — "
                 "elle sera réécrite puis redémarrée, sans second mineur en double."
             )
+            if launched_by_it:
+                # Le profil connu lance déjà le processus par cette unité :
+                # c'est un mineur Fossor, pas un essai inconnu à adopter.
+                existing_unit["already_adopted"] = True
+                existing_unit["reason"] = (
+                    "unité écrite par Fossor, identique à l'unité proposée : déjà adoptée, aucune action"
+                )
+                blocked = (
+                    f"unité {unit['name']} déjà adoptée par Fossor (identique) : aucune action"
+                )
         else:
-            existing_unit["reason"] = (
-                "unité Fossor existante au contenu différent ou illisible : reprise manuelle requise"
-            )
-            blocked = (
-                f"l'unité existante {unit['name']} diffère de l'unité proposée "
-                f"(ExecStart actuel « {existing_unit['exec_start'] or 'illisible'} ») : adoption refusée — "
-                "la reprendre depuis l'écran Unités, ou la supprimer, avant de relancer le plan"
-            )
+            if launched_by_it and installed_binary and _unit_launches(body, binary):
+                # Unité écrite par Fossor (c'est elle qui lance le processus en
+                # cours) dont l'ExecStart pointe encore le binaire d'origine :
+                # le profil et son installation sont connus, il n'y a plus rien
+                # à adopter — seulement l'unité à mettre à niveau vers le
+                # binaire installé par Fossor (constat prod 2026.11.044).
+                existing_unit["already_adopted"] = True
+                existing_unit["upgrade"] = {
+                    "from": existing_unit["exec_start"],
+                    "to": installed_binary,
+                }
+                existing_unit["reason"] = (
+                    "unité écrite par Fossor, qui lance le processus en cours : déjà adoptée — "
+                    "mise à niveau de l'unité vers le binaire installé"
+                )
+                warnings.append(
+                    f"unité {unit['name']} déjà adoptée ({existing_unit['state'] or 'état inconnu'}, "
+                    f"{existing_unit['active'] or 'activité inconnue'}) : rien à adopter — "
+                    "mise à niveau de l'unité (réécriture vers le binaire installé, redémarrage, vérification)."
+                )
+                blocked = ""
+            else:
+                existing_unit["reason"] = (
+                    "unité Fossor existante au contenu différent ou illisible : reprise manuelle requise"
+                )
+                blocked = (
+                    f"l'unité existante {unit['name']} diffère de l'unité proposée "
+                    f"(ExecStart actuel « {existing_unit['exec_start'] or 'illisible'} ») : adoption refusée — "
+                    "la reprendre depuis l'écran Unités, ou la supprimer, avant de relancer le plan"
+                )
     if profile["version_source"] == "inconnue":
         warnings.append(
             "version non détectée : profil proposé en 0.0.0, à renseigner dans le profil avant activation."
@@ -1527,13 +1563,21 @@ def pool_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
         {
             "key": "unit",
             "label": (
-                f"reprise de l'unité existante {unit['name']} (réécriture à l'identique) et redémarrage"
+                f"mise à niveau de l'unité existante {unit['name']} vers le binaire installé par Fossor "
+                "(réécriture, redémarrage, vérification)"
+                if (item.get("existing_unit") or {}).get("upgrade")
+                else f"reprise de l'unité existante {unit['name']} (réécriture à l'identique) et redémarrage"
                 if (item.get("existing_unit") or {}).get("resumable")
                 else f"installation de l'unité sous le compte d'origine ({item.get('account')}), activation"
             ),
             "command": _sudo(
                 f"cat > {_sq(unit['path'])} <<'FOSSOR_UNIT'\n{unit['content']}FOSSOR_UNIT\n"
                 f"systemctl daemon-reload && systemctl enable --now {_sq(unit['name'])}"
+                + (
+                    f" && systemctl restart {_sq(unit['name'])}"
+                    if (item.get("existing_unit") or {}).get("upgrade")
+                    else ""
+                )
                 + persist
             ),
             "proof": _units_active_proof([unit["name"]]),
@@ -2009,6 +2053,12 @@ def _same_miner_unit(body: str, content: str) -> bool:
     return _unit_field(body, "User") == _unit_field(content, "User")
 
 
+def _unit_launches(body: str, binary: str) -> bool:
+    """L'``ExecStart`` de *body* démarre exactement *binary* (premier jeton)."""
+    first = (_unit_field(body, "ExecStart").split() or [""])[0]
+    return bool(binary) and first == binary
+
+
 def _proc_command(pids: Sequence[str]) -> str:
     lines: list[str] = ['if sudo -n true 2>/dev/null; then echo "SUDO ok"; else echo "SUDO denied"; fi']
     for pid in pids:
@@ -2361,7 +2411,10 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
         )
         conflict = touches_existing_unit(list(steps_for(item)) + list(rollback_for(item)), host["units"])
         own = str((item.get("_unit") or {}).get("name") or "")
-        resumed = bool((item.get("existing_unit") or {}).get("resumable"))
+        resumed = bool(
+            (item.get("existing_unit") or {}).get("resumable")
+            or (item.get("existing_unit") or {}).get("upgrade")
+        )
         if conflict and item["adoptable"] and not (resumed and conflict == own):
             item["adoptable"] = False
             item["blocked_reason"] = (
