@@ -547,6 +547,9 @@ const loadMachineWatchdog=async(id)=>{
     +(rows||'<tr><td colspan="6" class="masked">Aucun déclenchement enregistré pour cette machine.</td></tr>')+'</tbody></table>';
 };
 const detailRow=(m)=>{
+  if(m.machine_kind==='asic'){
+    return `<tr class="detail"><td colspan="10"><div class="dev-panel"><div id="mtabWatchdog-${m.id}" class="wdbox"></div></div></td></tr>`;
+  }
   const devs=(DEVICES[m.id]||[]).filter(d=>!(d.integrated&&HIDE_IGPU&&!d.enabled_for_mining));
   const present=devs.filter(d=>d.present).length;
   const label=devs.length?`${present} présent(s)${devs.length-present?' · '+(devs.length-present)+' absent(s)':''}`:'aucune détection';
@@ -748,17 +751,19 @@ const loadMachines=async()=>{
       <td>${m.os_kind}</td>
       <td>${m.sudo}</td>
       <td><span class="chip ${enabledChip}">${m.enabled?'Oui':'Non'}</span></td>
-      <td><button class="btn sm" onclick="testMachine(${m.id},this)" title="Tester la connexion SSH">🔌</button> <button class="btn sm" onclick="editMachine(${m.id})">✏️</button> <button class="btn sm danger" onclick="deleteMachine(${m.id},'${m.name}')">🗑️</button>
+      <td>${m.machine_kind==='asic'?'':`<button class="btn sm" onclick="testMachine(${m.id},this)" title="Tester la connexion SSH">🔌</button>`} <button class="btn sm" onclick="editMachine(${m.id})">✏️</button> <button class="btn sm danger" onclick="deleteMachine(${m.id},'${m.name}')">🗑️</button>
         <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+          ${m.machine_kind==='asic'?`<button class="btn sm outline" onclick="document.getElementById('mtabWatchdog-${m.id}')?.scrollIntoView({behavior:'smooth',block:'center'})">🐕 Watchdog</button>`:`
           ${m.auth_type!=='provision_pending'?`<button class="btn sm outline" onclick="detectMachine(${m.id},this)">🔍 Détecter le matériel</button>`:'<span class="chip off" style="font-size:9px">Préparation requise</span>'}
           <button class="btn sm outline" onclick="openMiner(${m.id})" title="Profil, GPU et démarrage du mineur sur cette machine">⛏️ Mineur</button>
           <button class="btn sm outline" onclick="location.href='/benchmark?machine=${m.id}'" title="${isHiveos?'Benchmark de la limite de puissance — proposition seulement : HiveOS écrase nvidia-smi -pl':'Benchmark de la limite de puissance, paliers et retour vérifié'}">🌡️ Benchmark${isHiveos?' (proposition seulement)':''}</button>
           ${(m.os_kind==='hiveos'||m.os_kind_detected==='hiveos')?`<button class="btn sm outline" onclick="openHiveos(${m.id})" title="Mineur de la flight sheet, watchdog, devices pris en charge">🐝 Pilotage HiveOS</button>`:''}
           ${m.auth_type==='fossor_key'?`<button class="btn sm outline" onclick="updatePreparation(${m.id},this)" title="Réinstaller le script fossor-gpu-pl et sa règle sudoers étroite (identifiants admin demandés une fois, non conservés)">🛡️ Mettre à jour la préparation</button>`:''}
           ${m.auth_type==='fossor_key'?`<button class="btn sm outline" onclick="deprovisionMachine(${m.id},this)" title="Retirer la clé publique, le fichier sudoers et l'accès Fossor">🔒 Retirer l'accès Fossor</button>`:''}
-        </div></td>
+        `}</div></td>
     </tr>`+detailRow(m);
   }).join('');
+  data.filter(m=>m.machine_kind==='asic').forEach(m=>loadMachineWatchdog(m.id));
 };
 const detectMachine=async(id,btn)=>{
   const original=btn.textContent;
