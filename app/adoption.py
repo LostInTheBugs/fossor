@@ -545,6 +545,37 @@ def _wallet_path(datadir: str) -> str:
     return (datadir.rstrip("/") + "/wallet.dat") if datadir else ""
 
 
+#: Fichier d'adresse lu par un script de minage (``ADDR=$(cat …)``, ``cat …``).
+_ADDRESS_FILE_RE = re.compile(
+    r"(?:\$\(\s*cat\s+|`cat\s+|(?:^|[\s;])cat\s+)(/[A-Za-z0-9_./-]+)"
+)
+_ASSIGN_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _address_from_text(text: str) -> str:
+    """Première adresse de minage d'un fichier d'adresse (jamais devinée)."""
+    for line in (text or "").splitlines():
+        token = line.strip()
+        if not token or token.startswith("#"):
+            continue
+        found = find_address(token)
+        if found:
+            return found
+    return ""
+
+
+def _expand_vars(text: str, variables: dict[str, str]) -> str:
+    """``$CLI``/``${ADDR}`` → valeur connue du script, sinon laissé tel quel."""
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        return variables.get(name, match.group(0))
+
+    return _VAR_RE.sub(replace, text or "")
+
+
+
 def _cli_for(binary: str) -> str:
     base = (binary or "").split("/")[-1]
     return (base[:-1] + "-cli") if base.endswith("d") else (base + "-cli")
@@ -626,7 +657,8 @@ def mask_solo_command(text: str, address: str = "") -> str:
 
 
 def solo_mining(
-    scripts: dict[str, str], *, binary: str, cli: str, fallback_argv: Sequence[str] = ()
+    scripts: dict[str, str], *, binary: str, cli: str, fallback_argv: Sequence[str] = (),
+    address_files: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Commande réelle d'un nœud lue dans ses scripts de lancement.
 
@@ -635,6 +667,11 @@ def solo_mining(
     ``address`` l'adresse externe, ``workers`` le nombre de workers.  Aucune
     valeur n'est inventée : un script illisible laisse les champs vides et une
     raison explicite.
+
+    Les scripts réels passent par des variables (``$CLI generatetoaddress``) et
+    lisent l'adresse dans un fichier (``ADDR=$(cat …/mining-address.txt)``) :
+    les deux sont résolus depuis les fichiers lus, jamais depuis une valeur
+    supposée.
     """
     base = str(binary or "").rsplit("/", 1)[-1]
     cli_base = str(cli or "").rsplit("/", 1)[-1]
@@ -646,6 +683,7 @@ def solo_mining(
     address = ""
     for path, body in (scripts or {}).items():
         child = ""
+        variables: dict[str, str] = {}
         for raw in str(body or "").splitlines():
             line = raw.strip()
             if line.startswith("# --- ") and line.endswith("---"):
@@ -655,6 +693,16 @@ def solo_mining(
             if not line or line.startswith("#") or line.startswith("FILE ") or line == "EOFILE":
                 continue
             line = line.strip("&; ")
+            assignment = _ASSIGN_RE.match(line)
+            if assignment:
+                name, value = assignment.group(1), assignment.group(2).strip().strip("\"'")
+                source = _ADDRESS_FILE_RE.search(value)
+                if source:
+                    value = _address_from_text(
+                        str((address_files or {}).get(source.group(1)) or "")
+                    )
+                variables[name] = _expand_vars(value, variables)
+            line = _expand_vars(line, variables)
             try:
                 tokens = shlex.split(line)
             except ValueError:
@@ -673,7 +721,7 @@ def solo_mining(
                 cli_base and looks_mining and not mining_command
                 and (head == cli_base or cli_base in line)
             ):
-                # « OUT=$(timeout 180 korsh-cli generatetoaddress …) » : la
+                # « OUT=$(timeout 180 $CLI generatetoaddress …) » : la
                 # boucle est dans une substitution, pas en tête de ligne.
                 mining_command, mining_source = line, (child or path)
                 mining_script = child
@@ -870,6 +918,7 @@ def build_item(
     wallet: dict[str, Any] | None = None,
     cli_ok: dict[str, bool] | None = None,
     scripts: dict[str, str] | None = None,
+    address_files: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Une entrée du plan : processus, lancement prouvé, profil et unité."""
     solo = str(miner.get("kind") or "") == "solo"
@@ -888,6 +937,7 @@ def build_item(
             binary=binary,
             cli=str(miner.get("cli") or ""),
             fallback_argv=argv,
+            address_files=address_files,
         )
         if solo
         else {}
@@ -1951,7 +2001,6 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
     if script_paths:
         _s, files, _e = await runner(_read_files_command(sorted(script_paths)))
         scripts = parse_files(files)
-
     if scripts:
         extra: set[str] = set()
         for path, body in list(scripts.items()):
@@ -1972,6 +2021,19 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
                         linked.append("# --- " + child + " (chaîne de lancement, lu par Fossor) ---\n" + children[child])
                 if linked:
                     scripts[path] = body + "\n" + "\n".join(linked)
+
+    # Fichiers d'adresse cités par les scripts (« ADDR=$(cat …) ») : lus en
+    # lecture seule, comme les scripts eux-mêmes.  Le nœud Korsh n'a pas de
+    # wallet.dat : son adresse est la seule preuve de minage.
+    address_files: dict[str, str] = {}
+    address_paths = sorted({
+        match.group(1)
+        for body in scripts.values()
+        for match in _ADDRESS_FILE_RE.finditer(body or "")
+    })
+    if address_paths:
+        _s, address_text, _e = await runner(_read_files_command(address_paths[:5]))
+        address_files = parse_files(address_text)
 
     execs: dict[str, dict[str, str]] = {}
     listing_cmd = _ls_command(cli_dirs)
@@ -2016,6 +2078,7 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "autostart": autostart,
         "proc": proc,
         "scripts": scripts,
+        "address_files": address_files,
         "cli_ok": cli_ok,
         "clis": clis,
         "denied": denied,
@@ -2097,6 +2160,7 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             wallet=host["wallets"].get(wallet_path) if wallet_path else None,
             cli_ok=host["cli_ok"],
             scripts=host["scripts"],
+            address_files=host.get("address_files") or {},
         )
         conflict = touches_existing_unit(list(steps_for(item)) + list(rollback_for(item)), host["units"])
         own = str((item.get("_unit") or {}).get("name") or "")
