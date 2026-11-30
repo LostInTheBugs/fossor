@@ -569,6 +569,123 @@ def _wallet_path(datadir: str) -> str:
     return (datadir.rstrip("/") + "/wallet.dat") if datadir else ""
 
 
+#: Documentation lue par la recherche de scripts (README.ja.txt, *.md…) : ce
+#: n'est pas du shell, une ligne « bitcoind ノード本体 » n'y est pas une commande.
+_DOC_FILE_RE = re.compile(
+    r"(?i)(^|/)(readme|license|licence|copying|changelog|news|install)([^/]*)$"
+    r"|\.(md|txt|rst|html?|pdf|1|man)$"
+)
+_CJK_RE = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
+_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_DISPLAY_HEADS = frozenset((
+    "echo", "printf", "cat", "tee", "logger", "sed", "awk", "grep", "test",
+    "[", "if", "then", "else", "elif", "fi", "for", "while", "until", "do",
+    "done", "case", "esac", "return", "exit", "cd", "true", "false", ":",
+))
+_COMMAND_PREFIXES = frozenset((
+    "sudo", "runuser", "nohup", "timeout", "env", "exec", "command", "setsid",
+))
+
+
+def _is_shell_script(path: str, body: str) -> bool:
+    """Un fichier dont les lignes peuvent être exécutées, pas de la prose."""
+    text = str(body or "")
+    if text.startswith("#!"):
+        return True
+    return not _DOC_FILE_RE.search(str(path or ""))
+
+
+def _strip_shell_comment(line: str) -> str:
+    """Retire un commentaire ``#`` hors guillemets (``echo "#"`` reste entier)."""
+    quote = ""
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "#":
+            return line[:index]
+    return line
+
+
+def _command_tokens(line: str) -> list[str]:
+    """Tokens d'une **vraie** commande shell, sinon liste vide.
+
+    Rejette les commentaires, les chaînes affichées (``echo``, heredoc) et une
+    ligne de documentation : un mot japonais nu (« ノード本体 ») n'est pas un
+    argument de commande.
+    """
+    text = _strip_shell_comment(line).strip()
+    if not text or "<<" in text:
+        return []
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return []
+    while tokens and tokens[0] in _COMMAND_PREFIXES:
+        tokens = tokens[1:]
+        while tokens and (
+            tokens[0].startswith("-")
+            or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0])
+            or tokens[0].isdigit()
+        ):
+            tokens = tokens[1:]
+    if not tokens:
+        return []
+    head = tokens[0].rsplit("/", 1)[-1]
+    if head in _DISPLAY_HEADS:
+        return []
+    # « bitcoind ノード本体 » : un mot en prose, sans « / » ni « - », n'est pas
+    # un argument de ligne de commande (README.ja.txt, constat prod 2026.11.046).
+    for token in tokens[1:]:
+        if _CJK_RE.search(token) and not token.startswith("-") and "/" not in token:
+            return []
+    return tokens
+
+
+def _script_body_lines(body: str):
+    """Lignes exécutables d'un script : commentaires et heredocs retirés.
+
+    Le marqueur ``# --- <enfant> (chaîne de lancement…) ---`` est conservé tel
+    quel : il nomme le script enfant recollé par :func:`read_host`.
+    """
+    heredoc = ""
+    for raw in str(body or "").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("# --- ") and stripped.endswith("---"):
+            yield stripped
+            continue
+        if heredoc:
+            if stripped.rstrip(";") == heredoc:
+                heredoc = ""
+            continue
+        code = _strip_shell_comment(raw)
+        match = _HEREDOC_RE.search(code)
+        if match:
+            heredoc = match.group(2)
+        if code.strip():
+            yield code
+
+
+def _datadir_arg(argv: Sequence[str]) -> str:
+    """Valeur de ``-datadir=…`` (ou ``-datadir …``) dans un argv."""
+    tokens = [str(token) for token in argv or []]
+    for index, token in enumerate(tokens):
+        if token.startswith("-datadir="):
+            return token.split("=", 1)[1].rstrip("/")
+        if token == "-datadir" and index + 1 < len(tokens):
+            return tokens[index + 1].rstrip("/")
+    return ""
+
+
 #: Fichier d'adresse lu par un script de minage (``ADDR=$(cat …)``, ``cat …``).
 _ADDRESS_FILE_RE = re.compile(
     r"(?:\$\(\s*cat\s+|`cat\s+|(?:^|[\s;])cat\s+)(/[A-Za-z0-9_./-]+)"
@@ -597,6 +714,81 @@ def _expand_vars(text: str, variables: dict[str, str]) -> str:
         return variables.get(name, match.group(0))
 
     return _VAR_RE.sub(replace, text or "")
+
+
+_CONF_ADDRESS_KEYS = ("mineraddress", "miningaddress", "mining_address", "pooladdress")
+
+
+def parse_node_conf(text: str) -> dict[str, Any]:
+    """Réglages de minage d'une conf de nœud (``gen=1``, adresse, workers).
+
+    ``genproclimit`` est le nombre de threads du mineur intégré ; ``gen=1`` le
+    lance sans aucun client RPC.  L'adresse, quand elle est dans la conf, est
+    une adresse **externe** : elle ne doit jamais ressortir en clair.
+    """
+    values: dict[str, str] = {}
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";", "[")) or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip().lower()] = value.strip().strip("\"'")
+    gen = values.get("gen", "").lower() in ("1", "true", "yes")
+    workers = 0
+    limit = values.get("genproclimit", "")
+    if limit.isdigit():
+        workers = int(limit)
+    if workers < 0 or workers > 1024:
+        workers = 0
+    address = ""
+    for key in _CONF_ADDRESS_KEYS:
+        candidate = values.get(key, "")
+        if candidate:
+            address = find_address(candidate)
+            if address:
+                break
+    return {"gen": bool(gen and workers), "workers": workers, "address": address}
+
+
+def node_conf_for(datadir: str, confs: dict[str, str] | None) -> tuple[str, str]:
+    """Conf du datadir (``bitcoin.conf``, ``bigcoin.conf``…), jamais devinée."""
+    base = str(datadir or "").rstrip("/")
+    if not base:
+        return "", ""
+    exact = base + "/bitcoin.conf"
+    if exact in (confs or {}):
+        return exact, str((confs or {})[exact])
+    for path in sorted(confs or {}):
+        if path.rsplit("/", 1)[0] == base and path.endswith(".conf"):
+            return path, str(confs[path])
+    return "", ""
+
+
+def script_address_paths(scripts: dict[str, str] | None) -> set[str]:
+    """Fichiers d'adresse cités par un script, variables simples résolues.
+
+    ``DATADIR="$PWD/data"`` puis ``ADDRFILE="$DATADIR/mining-addresses.txt"`` :
+    ``PWD`` est le répertoire du script (les lanceurs font ``cd $(dirname $0)``).
+    Sans cela l'adresse d'un nœud dont le script lit un tableau d'adresses reste
+    introuvable et le wallet manquant bloque l'adoption.
+    """
+    paths: set[str] = set()
+    for path, body in (scripts or {}).items():
+        directory = path.rsplit("/", 1)[0] if "/" in path else ""
+        variables: dict[str, str] = {"PWD": directory}
+        for raw in str(body or "").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            assignment = _ASSIGN_RE.match(line)
+            if not assignment:
+                continue
+            value = _expand_vars(assignment.group(2).strip().strip("\"'"), variables)
+            variables[assignment.group(1)] = value
+            name = value.rsplit("/", 1)[-1].lower()
+            if value.startswith("/") and "address" in name and "." in name:
+                paths.add(value)
+    return paths
 
 
 
@@ -661,6 +853,7 @@ MINING_VERBS = (
 _ADDRESS_RE = re.compile(
     r"(?:demowallet[0-9A-Za-z]{8,}"
     r"|0x[0-9a-fA-F]{40,64}"
+    r"|big1[0-9a-z]{20,70}"
     r"|bc1[0-9a-z]{20,70}"
     r"|[13S][1-9A-HJ-NP-Za-km-z]{25,40})"
 )
@@ -682,7 +875,7 @@ def mask_solo_command(text: str, address: str = "") -> str:
 
 def solo_mining(
     scripts: dict[str, str], *, binary: str, cli: str, fallback_argv: Sequence[str] = (),
-    address_files: dict[str, str] | None = None,
+    address_files: dict[str, str] | None = None, workers_hint: int = 0,
 ) -> dict[str, Any]:
     """Commande réelle d'un nœud lue dans ses scripts de lancement.
 
@@ -706,50 +899,71 @@ def solo_mining(
     mining_script = ""
     address = ""
     for path, body in (scripts or {}).items():
+        # Un README n'est pas un script : « bitcoind ノード本体 » y est une
+        # description, pas une commande (constat prod 2026.11.046).
+        if not _is_shell_script(path, body):
+            continue
         child = ""
-        variables: dict[str, str] = {}
-        for raw in str(body or "").splitlines():
+        variables: dict[str, str] = {
+            "PWD": path.rsplit("/", 1)[0] if "/" in path else ""
+        }
+        for raw in _script_body_lines(body):
             line = raw.strip()
             if line.startswith("# --- ") and line.endswith("---"):
                 # Script lu par Fossor et recollé ici : le vrai fichier est nommé.
                 child = line[len("# --- "):].split(" (")[0].strip()
                 continue
-            if not line or line.startswith("#") or line.startswith("FILE ") or line == "EOFILE":
+            if not line:
                 continue
             line = line.strip("&; ")
             assignment = _ASSIGN_RE.match(line)
             if assignment:
                 name, value = assignment.group(1), assignment.group(2).strip().strip("\"'")
-                source = _ADDRESS_FILE_RE.search(value)
+                expanded = _expand_vars(value, variables)
+                source = _ADDRESS_FILE_RE.search(expanded)
                 if source:
-                    value = _address_from_text(
+                    found = _address_from_text(
                         str((address_files or {}).get(source.group(1)) or "")
                     )
-                variables[name] = _expand_vars(value, variables)
+                    if found:
+                        address = found
+                        expanded = found
+                else:
+                    # « ADDRFILE="$DATADIR/mining-addresses.txt" » : le fichier
+                    # cité est une liste d'adresses, jamais un wallet.
+                    listed = (address_files or {}).get(expanded)
+                    if listed is not None:
+                        found = _address_from_text(listed)
+                        if found and not address:
+                            address = found
+                variables[name] = expanded
+                # Une affectation simple n'est pas une commande ; seule une
+                # substitution « out=$(… generatetoaddress …) » porte une boucle.
+                if "$(" not in line:
+                    continue
             line = _expand_vars(line, variables)
-            try:
-                tokens = shlex.split(line)
-            except ValueError:
-                continue
-            if not tokens:
-                continue
-            head = tokens[0].rsplit("/", 1)[-1]
-            if base and head == base and not daemon_argv:
+            tokens = _command_tokens(line)
+            head = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+            if tokens and base and head == base and not daemon_argv:
                 argv = list(tokens)
                 argv[0] = binary
                 daemon_argv, daemon_source = argv, path
             looks_mining = any(verb in line.lower() for verb in MINING_VERBS)
             # La boucle de minage est une ligne de *CLI* ; la ligne du démon
             # n'est jamais transformée en boucle (elle serait relancée).
+            first = line.split()[0] if line.split() else ""
             if (
                 cli_base and looks_mining and not mining_command
-                and (head == cli_base or cli_base in line)
+                and cli_base in line
+                and not first.endswith(("echo", "printf"))
             ):
                 # « OUT=$(timeout 180 $CLI generatetoaddress …) » : la
                 # boucle est dans une substitution, pas en tête de ligne.
                 mining_command, mining_source = line, (child or path)
                 mining_script = child
-                address = find_address(line)
+                inline_address = find_address(line)
+                if inline_address:
+                    address = inline_address
             if not address and base and head == base:
                 address = find_address(line)
     if not address:
@@ -759,8 +973,8 @@ def solo_mining(
             mining_command = flat
     if not address and mining_command:
         address = find_address(mining_command)
-    workers = 0
-    for text in (mining_command, " ".join(str(t) for t in fallback_argv)):
+    workers = int(workers_hint or 0)
+    for text in ([] if workers else (mining_command, " ".join(str(t) for t in fallback_argv))):
         match = re.search(
             r"(?:-genproclimit[= ]|-workers[= ]|-threads[= ]|-t[= ])(\d{1,3})", text or ""
         ) or re.search(r"generatetoaddress\s+(\d{1,3})", text or "")
@@ -928,6 +1142,22 @@ def unit_for(
     }
 
 
+def _launcher_workers(launcher: dict[str, Any]) -> int:
+    """Nombre de workers passé au lanceur screen (``./mine-bigcoin.sh 10``)."""
+    if str((launcher or {}).get("mode") or "") != "screen":
+        return 0
+    text = str(launcher.get("command") or "")
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return 0
+    workers = 0
+    for token in tokens[1:]:
+        if token.isdigit() and 1 <= int(token) <= 256:
+            workers = int(token)
+    return workers
+
+
 def build_item(
     miner: dict[str, Any],
     *,
@@ -940,9 +1170,11 @@ def build_item(
     units: Sequence[str] = (),
     unit_files: dict[str, dict[str, str]] | None = None,
     wallet: dict[str, Any] | None = None,
+    wallet_backup: dict[str, Any] | None = None,
     cli_ok: dict[str, bool] | None = None,
     scripts: dict[str, str] | None = None,
     address_files: dict[str, str] | None = None,
+    confs: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Une entrée du plan : processus, lancement prouvé, profil et unité."""
     solo = str(miner.get("kind") or "") == "solo"
@@ -955,6 +1187,8 @@ def build_item(
     if binary and argv:
         argv[0] = binary
     datadir = str(miner.get("datadir") or "")
+    conf_path, conf_text = node_conf_for(datadir, confs) if solo else ("", "")
+    conf_mining = parse_node_conf(conf_text) if solo else {"gen": False, "workers": 0, "address": ""}
     mining = (
         solo_mining(
             scripts or {},
@@ -962,15 +1196,52 @@ def build_item(
             cli=str(miner.get("cli") or ""),
             fallback_argv=argv,
             address_files=address_files,
+            workers_hint=_launcher_workers(launcher),
         )
         if solo
         else {}
     )
-    wallet_path = _wallet_path(datadir) if solo else ""
+    if solo:
+        if not mining.get("workers") and conf_mining["workers"]:
+            mining["workers"] = conf_mining["workers"]
+        if not mining.get("address") and conf_mining["address"]:
+            mining["address"] = conf_mining["address"]
+    # Minage interne : le nœud mine lui-même (gen=1 + genproclimit), aucun
+    # client RPC à relancer. Une seule unité, celle du nœud.
+    internal_mining = bool(solo and conf_mining["gen"] and not mining.get("mining_command"))
+    # La ligne du démon doit porter le datadir détecté. Un README ou une ligne
+    # affichée peut fournir un faux argv (constat prod 2026.11.046) : on ne le
+    # retient que s'il est cohérent, sinon la ligne de commande du processus fait foi.
+    daemon_argv = [str(token) for token in (mining.get("daemon_argv") or [])]
+    if solo and datadir and daemon_argv:
+        found_datadir = _datadir_arg(daemon_argv)
+        if not found_datadir:
+            # Le script lance le démon sans répéter le datadir (variable, conf
+            # par défaut) : la ligne de commande du processus, elle, le porte.
+            daemon_argv.append("-datadir=" + datadir.rstrip("/"))
+            mining["daemon_argv"] = list(daemon_argv)
+            mining["reason"] = (
+                (str(mining.get("reason") or "") + " ; " if mining.get("reason") else "")
+                + "datadir repris de la ligne de commande du processus"
+            )
+        elif found_datadir != datadir.rstrip("/"):
+            daemon_argv = []
+            mining["daemon_argv"] = []
+            mining["reason"] = (
+                (str(mining.get("reason") or "") + " ; " if mining.get("reason") else "")
+                + "commande du démon écartée : -datadir=" + found_datadir
+                + " au lieu de " + datadir
+            )
+    wallet_path = (
+        str(wallet.get("path") or _wallet_path(datadir)) if solo else ""
+    )
     wallet_info = dict(wallet or {})
     wallet_present = bool(wallet_info.get("present")) if wallet_info else False
     wallet_denied = bool(wallet_info.get("denied")) if wallet_info else False
     wallet_size = int(wallet_info.get("size") or 0) if wallet_present else 0
+    wallet_backup_info = dict(wallet_backup or {})
+    wallet_backup_present = bool(wallet_backup_info.get("present")) if wallet_backup_info else False
+    wallet_backup_path = str(wallet_backup_info.get("path") or "") if wallet_backup_present else ""
     cli = str(miner.get("cli") or "") if solo else ""
     cli_reason = str(miner.get("cli_reason") or "")
     profile = profile_for(
@@ -1000,7 +1271,7 @@ def build_item(
         )
     # La commande réelle du démon vient du script lu (bigcoin-start.sh), pas
     # d'une supposition : c'est elle que l'unité Fossor reprend.
-    unit_argv = list(mining.get("daemon_argv") or argv)
+    unit_argv = list(daemon_argv or argv)
     if solo:
         # Type=simple : systemd supervise le démon, qui ne doit pas se détacher.
         # « -daemon » est retiré (le CLI, le datadir et l'API RPC sont inchangés) ;
@@ -1071,6 +1342,16 @@ def build_item(
         blocked = str(launcher.get("denied_reason") or ("lanceur incertain : " + str(launcher.get("reason") or "aucun lanceur identifié")))
     elif solo and not datadir:
         blocked = "datadir illisible : impossible de sauvegarder le wallet"
+    elif solo and datadir and not _datadir_arg(unit_argv):
+        blocked = (
+            "unité du nœud sans -datadir=" + datadir + " : le démon démarrerait "
+            "sur un autre datadir — adoption bloquée"
+        )
+    elif solo and datadir and _datadir_arg(unit_argv) != datadir.rstrip("/"):
+        blocked = (
+            "unité du nœud avec -datadir=" + _datadir_arg(unit_argv)
+            + " au lieu de " + datadir + " : adoption bloquée"
+        )
     elif solo and launcher.get("script") and scripts and not mining.get("daemon_argv"):
         blocked = (
             "commande réelle du démon absente de " + str(launcher.get("script"))
