@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026.11.047 — 2026-11-30
+
+### Adoption
+
+- **Seule une vraie commande shell est retenue comme lanceur du démon** : un commentaire ou un `echo` n'est plus pris pour des arguments ; le datadir est obligatoire dans l'unité d'un nœud.
+
+### Minage interne au nœud
+
+- **Profil solo à une seule unité** (`gen=1`) : les workers sont repris du lanceur, et un wallet rangé dans un sous-dossier est reconnu.
+
+## 2026.11.046 — 2026-11-30
+
+### Nœuds solo
+
+- **Unité de minage liée** : l'unité « -mine » appartient au profil du nœud ; la boucle de minage n'est plus comptée comme mineur externe et le device CPU passe à Mineur Fossor.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
