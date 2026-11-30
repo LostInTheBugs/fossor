@@ -1,5 +1,55 @@
 # Changelog
 
+## 2026.11.046 — 2026-11-30
+
+### Nœuds solo
+
+- **Unité de minage liée** : l'unité « -mine » appartient au profil du nœud ; la boucle de minage n'est plus comptée comme mineur externe et le device CPU passe à Mineur Fossor.
+
+## 2026.11.045 — 2026-11-30
+
+### Nœuds solo
+
+- **Démon toujours au premier plan** : `-daemon=0` est forcé même si la configuration contient `daemon=1`, sinon systemd tuait le processus.
+
+### Adoption fiable
+
+- **Aucune étape déclarée faite sans preuve** : ligne du lanceur relue, ancien processus réellement arrêté, unité active ; sinon, échec explicite avec l'étape, la sortie et le retour arrière.
+
+### Collecte
+
+- **Cgroup `fossor-miner-*`** : un processus dans le cgroup d'une unité `fossor-miner-*` est un mineur Fossor, jamais « externe » ; une unité déjà adoptée est reconnue et son passage au binaire installé est proposé comme une mise à niveau.
+
+## 2026.11.044 — 2026-11-29
+
+### Adoption
+
+- **Unité d'un mineur de pool adopté** : l'unité lance le binaire installé par Fossor, et une unité `fossor-miner-*` n'est jamais comptée comme mineur externe (y compris sur HiveOS).
+
+### Nœuds solo
+
+- **Adresse de minage** : elle est lue dans le fichier d'adresse du script de minage (CLI derrière `$CLI`), donc un nœud sans `wallet.dat` est adoptable avec ses deux unités.
+
+### Confidentialité
+
+- **Plan d'adoption** : aucune adresse complète dans la réponse.
+
+## 2026.11.043 — 2026-11-29
+
+### Adoption sur HiveOS
+
+- **Lanceurs reconnus** : `screen`, l'entrée autostart de `crontab.root` et `rc.local` sont identifiés comme lanceurs du mineur ; l'adoption indique ce qu'elle arrête et le retour arrière.
+- **Unité `fossor-*` existante reprise** quand son `ExecStart` est identique, au lieu de bloquer l'adoption.
+
+### Nœuds solo
+
+- **Démon sans `-daemon`** : `Type=simple`, supervisé par systemd.
+- **Script de minage dans une seconde unité** liée au nœud.
+
+### Tests
+
+- **Mise à niveau depuis la 040** : le test part d'une vraie table 040 et échoue sans le correctif de la 042.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
