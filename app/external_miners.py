@@ -612,6 +612,7 @@ def _solo_script_key(args: str) -> str:
 def detect_solo_miners(
     rows: Sequence[dict[str, Any]],
     coin_names: dict[str, str] | None = None,
+    units: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Node-driven solo mining, detected **stably** (2026.11.003-c8).
 
@@ -702,15 +703,28 @@ def detect_solo_miners(
         group["scripts"].add(row.get("pid"))
         remember_pid(group, row)
 
+    unit_map = units or {}
     entries: list[dict[str, Any]] = []
     for group in groups.values():
         workers = group["clients"] or (1 if group["scripts"] else 0)
         daemon = group["daemon"] or ""
+        # 2026.11.046 : le nœud (unité du profil) et la boucle de minage
+        # (``…-mine.service``) sont deux unités du même profil solo.  Sans
+        # unité, l'entrée « Minage solo » redevenait un mineur externe et le
+        # device CPU restait bloqué en ``external`` malgré le profil.
+        unit = ""
+        for pid in sorted(pid for pid in group["pids"] if pid):
+            found = unit_map.get(int(pid), "")
+            if found and (not unit or found.endswith("-mine.service")):
+                unit = found
+                if unit.endswith("-mine.service"):
+                    break
         entries.append({
             "name": SOLO_LABEL,
             "label": SOLO_LABEL,
             "miner_name": SOLO_LABEL,
             "binary": daemon,
+            "unit": unit,
             "kind": "solo",
             "version": "",
             "algorithm": "",
@@ -772,7 +786,7 @@ def detect_running_miners(
 
     rows = [row for row in parse_ps_rows(section) if _is_real_row(row)]
     units = parse_proc_units(proc_units)
-    solo = detect_solo_miners(rows, coin_names)
+    solo = detect_solo_miners(rows, coin_names, units=units)
     solo_pids: set[int] = set()
     for entry in solo:
         solo_pids |= entry.pop("_pids", set())

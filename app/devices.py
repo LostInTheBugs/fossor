@@ -301,15 +301,43 @@ def _profiles_here(db: Session, machine: Machine) -> list[Any]:
     return found
 
 
+def _unit_stem(value: Any) -> str:
+    """``fossor-miner-x.service`` (ou un chemin de cgroup) → ``fossor-miner-x``."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = text.rsplit("/", 1)[-1]
+    return text[: -len(".service")] if text.endswith(".service") else text
+
+
+def _profile_unit_stems(profile: Any) -> tuple[str, ...]:
+    """Unités d'un profil : la principale et, pour un nœud solo, ``…-mine``.
+
+    2026.11.046 : l'adoption d'un nœud solo écrit une seconde unité dont le nom
+    dérive du profil (``unit_for(name + " mine")`` →
+    ``fossor-miner-<slug>-mine.service``).  C'est la même adoption, donc le
+    même profil : la rattacher par son nom évite de traiter la boucle de
+    minage comme un mineur externe.
+    """
+    from app import miners as M
+
+    stem = _unit_stem(M.unit_name({"name": profile.name}))
+    return (stem, f"{stem}-mine")
+
+
 def profile_for_entry(db: Session, machine: Machine, entry: dict[str, Any]) -> Any:
     """Profil Fossor dont l'unité a produit cette ligne ``ps``, sinon ``None``."""
     text = str(entry.get("cmd") or "")
     port = entry.get("api_port")
-    matches = [
-        profile
-        for profile in _profiles_here(db, machine)
-        if any(marker in text for marker in _binary_markers(profile))
-    ]
+    stems = {
+        _unit_stem(entry.get(key)) for key in ("unit", "cgroup")
+    } - {""}
+    matches = []
+    for profile in _profiles_here(db, machine):
+        by_binary = any(marker in text for marker in _binary_markers(profile))
+        by_unit = bool(stems) and bool(stems & set(_profile_unit_stems(profile)))
+        if by_binary or by_unit:
+            matches.append(profile)
     if not matches:
         return None
     if port:
@@ -528,6 +556,17 @@ def mark_external_devices(db: Session, machine: Machine, entries: list[dict[str,
                     and (device.kind == "cpu") == cpu_entry
                     and (cpu_entry or not device.integrated)
                 ]
+                if not owned and cpu_entry:
+                    # 2026.11.046 : l'adoption d'un nœud solo pose
+                    # ``fossor_default`` sans écrire ``default_token_id``.
+                    # Sans ce repli, la collecte suivante laissait le CPU
+                    # « disponible » alors que le profil tourne dessus.
+                    owned = [
+                        device
+                        for device in devices
+                        if device.kind == "cpu"
+                        and not getattr(device, "default_token_id", None)
+                    ]
             else:
                 # Unité Fossor sans profil rattaché : on ne bloque pas le device
                 # qu'elle utilise, on le dit « token par défaut ».
