@@ -525,6 +525,43 @@ def read_profile_binary(profile_id: int, db: Session = Depends(get_db), _user=De
     return B.metadata(profile_to_dict(profile))
 
 
+@router.get("/miner/profiles/{profile_id}/update/versions")
+def list_profile_versions(
+    profile_id: int, db: Session = Depends(get_db), _user=Depends(require_login)
+):
+    from app import miner_versions as MV
+
+    profile = _get_profile(db, profile_id)
+    return MV.history(db, profile)
+
+
+@router.post("/miner/profiles/{profile_id}/update/prepare", status_code=201)
+def prepare_profile_update(
+    profile_id: int,
+    data: dict | None = None,
+    db: Session = Depends(get_db),
+    _user=Depends(require_login),
+):
+    """Télécharge et contrôle l'archive dans Fossor ; aucune machine touchée."""
+    from app import miner_updates as MU
+    from app import miner_versions as MV
+
+    profile = _get_profile(db, profile_id)
+    try:
+        result = MV.prepare(db, profile, (data or {}).get("version"))
+    except MU.UpdateError as exc:
+        _audit(db, None, "miner-update-prepare", "fail", f"{profile.name} : {exc}")
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(
+        db,
+        None,
+        "miner-update-prepare",
+        "ok",
+        f"{profile.name} : {result['version']} · md5 {result['md5']} · sha256 {result['sha256'][:12]}",
+    )
+    return result
+
+
 @router.get("/miner/profiles/{profile_id}")
 def read_profile(profile_id: int, db: Session = Depends(get_db), _user=Depends(require_login)):
     return profile_to_dict(_get_profile(db, profile_id))

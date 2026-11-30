@@ -905,6 +905,59 @@ class ProfileInstallation(Base):
     )
 
 
+class MinerVersion(Base):
+    """Version d'un mineur préparée dans Fossor (§ mises à jour, point 2).
+
+    L'archive est téléchargée par Fossor, son **MD5 publié** est contrôlé avant
+    tout usage, le binaire attendu est extrait et son SHA256 enregistré.  Rien
+    n'est poussé sur une machine à cette étape.
+    """
+
+    __tablename__ = "miner_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("miner_profiles.id"), nullable=False, index=True)
+    software: Mapped[str] = mapped_column(String(20), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    md5: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    sha256: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    archive_path: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    binary_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    binary_sha256: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[str] = mapped_column(String(20), default="prepared", server_default="prepared")
+    created_at: Mapped[str] = mapped_column(
+        String(30), default=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    __table_args__ = (
+        Index("uq_miner_versions_profile_version", "profile_id", "version", unique=True),
+    )
+
+
+class MinerUpdateRun(Base):
+    """Une mise à jour appliquée (ou proposée) sur une machine (§ point 3/5)."""
+
+    __tablename__ = "miner_update_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("miner_profiles.id"), nullable=False, index=True)
+    machine_id: Mapped[int] = mapped_column(ForeignKey("machines.id"), nullable=False, index=True)
+    from_version: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    to_version: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    status: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    baseline_hashrate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    verified_hashrate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rejects_before: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rejects_after: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verify_minutes: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
+    detail: Mapped[str] = mapped_column(Text, default="", server_default="")
+    started_at: Mapped[str] = mapped_column(
+        String(30), default=lambda: datetime.now(timezone.utc).isoformat()
+    )
+    finished_at: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
+
 class Analysis(Base):
     """Analyse de veille écrite par Hermes ou importée (§4.9).
 
