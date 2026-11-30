@@ -562,6 +562,55 @@ def prepare_profile_update(
     return result
 
 
+@router.get("/miner/profiles/{profile_id}/update/runs")
+def list_profile_update_runs(
+    profile_id: int, db: Session = Depends(get_db), _user=Depends(require_login)
+):
+    from app import miner_upgrade as UP
+
+    return UP.runs(db, _get_profile(db, profile_id))
+
+
+@router.post("/miner/profiles/{profile_id}/update/apply")
+async def apply_profile_update(
+    profile_id: int,
+    data: dict | None = None,
+    db: Session = Depends(get_db),
+    _user=Depends(require_login),
+):
+    """Met à jour **une** machine ; retour automatique si la vérification échoue."""
+    from app import miner_upgrade as UP
+    from app import pilotage as PIL
+
+    data = data or {}
+    if data.get("machine_id") in (None, ""):
+        raise HTTPException(status_code=400, detail="machine_id requis : une machine à la fois")
+    profile = _get_profile(db, profile_id)
+    machine = _machine(db, int(data["machine_id"]))
+    simulated = PIL.simulated_for(db, machine)
+    try:
+        report = await UP.apply(
+            db,
+            profile,
+            machine,
+            version=data.get("version"),
+            verify_minutes=data.get("verify_minutes"),
+            hashrate_min_pct=data.get("hashrate_min_pct"),
+            simulated=bool(simulated),
+        )
+    except UP.UpgradeError as exc:
+        _audit(db, machine, "miner-update-apply", "fail", f"{profile.name} : {exc}")
+        raise HTTPException(status_code=409, detail=str(exc))
+    _audit(
+        db,
+        machine,
+        "miner-update-apply",
+        "ok" if report.get("action") == "updated" else str(report.get("action")),
+        f"{profile.name} : {report.get('from_version')} → {report.get('to_version')}",
+    )
+    return report
+
+
 @router.get("/miner/profiles/{profile_id}")
 def read_profile(profile_id: int, db: Session = Depends(get_db), _user=Depends(require_login)):
     return profile_to_dict(_get_profile(db, profile_id))
