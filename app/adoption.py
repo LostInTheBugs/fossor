@@ -604,6 +604,44 @@ _COMMAND_PREFIXES = frozenset((
 ))
 
 
+#: Opérateurs shell qui terminent une commande : ce qui suit n'est plus son argv.
+_SHELL_SEPARATORS = frozenset((";", ";;", "&&", "||", "|", "&", "(", ")"))
+#: Redirections : opérateurs, jamais des arguments du démon.
+_REDIRECT_RE = re.compile(r"^(?:\d*[<>]|&>>?)")
+
+
+def _clean_shell_argv(tokens: Sequence[str]) -> list[str]:
+    """Retire d'un argv les jetons de syntaxe shell d'une ligne de script.
+
+    ``./bitcoind -datadir=… -daemon >/dev/null 2>&1`` donne des jetons
+    ``>/dev/null`` et ``2>&1`` qui ne sont pas des arguments : systemd les
+    passerait au démon (``'>/dev/null' '2>&1'``) et celui-ci refuserait de
+    démarrer (constat prod 2026.11.047).  Un séparateur (``;``, ``&&``, ``|``,
+    ``&`` final) termine la commande : la suite appartient à une autre ligne et
+    est écartée.
+    """
+    out: list[str] = []
+    for token in tokens or []:
+        text = str(token)
+        if not text:
+            continue
+        if text in _SHELL_SEPARATORS:
+            break
+        if _REDIRECT_RE.match(text):
+            continue
+        out.append(text)
+    return out
+
+
+def _exec_shell_tokens(exec_start: str) -> list[str]:
+    """Jetons de syntaxe shell restés dans un ExecStart (redirection, ``&``)."""
+    try:
+        tokens = shlex.split(str(exec_start or ""))
+    except ValueError:
+        return ["<illisible>"]
+    return [token for token in tokens if token and _REDIRECT_RE.match(token)]
+
+
 def _is_shell_script(path: str, body: str) -> bool:
     """Un fichier dont les lignes peuvent être exécutées, pas de la prose."""
     text = str(body or "")
@@ -647,6 +685,11 @@ def _command_tokens(line: str) -> list[str]:
         tokens = shlex.split(text)
     except ValueError:
         return []
+    tokens = _clean_shell_argv(tokens)
+    if not tokens:
+        return []
+    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+        tokens = tokens[1:]
     while tokens and tokens[0] in _COMMAND_PREFIXES:
         tokens = tokens[1:]
         while tokens and (
@@ -1380,6 +1423,12 @@ def build_item(
         blocked = denied or "binaire non résolu en chemin absolu (readlink /proc/<pid>/exe)"
     elif not argv:
         blocked = "ligne de commande du processus illisible"
+    elif _exec_shell_tokens(str(unit.get("exec_start") or "")):
+        blocked = (
+            "ExecStart porte une syntaxe shell ("
+            + " ".join(_exec_shell_tokens(str(unit.get("exec_start") or "")))
+            + ") : systemd la passerait au démon en argument — adoption bloquée"
+        )
     elif mode == "service":
         blocked = f"déjà lancé par l'unité {launcher.get('unit') or launcher.get('detail')} : rien à adopter"
     elif not launcher.get("verified"):
