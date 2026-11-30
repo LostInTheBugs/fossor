@@ -245,8 +245,61 @@ def write_miner_settings(
 # ── Profiles CRUD ─────────────────────────────────────────────────────
 @router.get("/miner/profiles")
 def list_profiles(db: Session = Depends(get_db), _user=Depends(require_login)):
+    from app import miner_updates as MU
+
     rows = db.query(MinerProfile).order_by(MinerProfile.name.asc()).all()
-    return [profile_to_dict(p) for p in rows]
+    badges = MU.badges(rows)
+    return [{**profile_to_dict(p), **badges.get(p.id, {})} for p in rows]
+
+
+@router.get("/miner/updates")
+def miner_updates_status(db: Session = Depends(get_db), _user=Depends(require_login)):
+    """Veille des mineurs : cache des releases + badge par profil + réglages."""
+    from app import miner_updates as MU
+
+    rows = db.query(MinerProfile).order_by(MinerProfile.name.asc()).all()
+    badges = MU.badges(rows)
+    softwares = sorted({str(p.software or "").strip().lower() for p in rows} - {""})
+    cached = [MU.cached(software) or {"software": software, "latest": None, "checked_at": None}
+              for software in softwares]
+    return {
+        "softwares": cached,
+        "repos": {software: MU.REPOS.get(software) for software in softwares},
+        "profiles": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "software": p.software,
+                "version": p.version,
+                "update_available": badges[p.id]["update_available"],
+                "update_version": badges[p.id]["update_version"],
+                "latest_version": badges[p.id].get("latest_version", ""),
+            }
+            for p in rows
+        ],
+        "settings": MU.settings(db),
+    }
+
+
+@router.post("/miner/updates/check")
+async def miner_updates_check(
+    data: dict | None = None, db: Session = Depends(get_db), _user=Depends(require_login)
+):
+    """Relit l'API GitHub d'un logiciel (force=true), MD5 publié compris."""
+    from app import miner_updates as MU
+
+    software = str((data or {}).get("software") or "srbminer").strip().lower()
+    if software not in MU.REPOS:
+        raise HTTPException(status_code=400, detail=f"logiciel sans dépôt GitHub connu : {software}")
+    payload = await MU.check_software(software, force=bool((data or {}).get("force", True)))
+    _audit(
+        db,
+        None,
+        "miner-update-check",
+        "ok" if not payload.get("error") else "fail",
+        f"{software} : {(payload.get('latest') or {}).get('version') or payload.get('error') or ''}",
+    )
+    return payload
 
 
 @router.post("/miner/profiles", status_code=201)

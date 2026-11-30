@@ -180,7 +180,7 @@ const rows=()=>{
   if(!PROFILES.length){$('#tableWrap').style.display='none';$('#emptyMsg').style.display='block';return;}
   $('#tableWrap').style.display='';$('#emptyMsg').style.display='none';
   $('#body').innerHTML=PROFILES.map(p=>`<tr>
-    <td><b>${p.name}</b>${p.enabled?'':' <span class="chip off">inactif</span>'}</td>
+    <td><b>${p.name}</b>${p.enabled?'':' <span class="chip off">inactif</span>'}${p.update_available?` <span class="chip on" title="Version ${p.update_version} publiée par l'éditeur">MAJ ${p.update_version}</span>`:''}</td>
     <td>${p.coin}</td>
     <td><span class="chip off">${p.software}</span></td>
     <td class="mono">${p.pool}</td>
