@@ -100,9 +100,10 @@ class TestWhitelist:
             "solo_getbalance", "binary_sha256"
         }
 
-    def test_collect_stats_has_five_sections_and_no_sudo(self):
+    def test_collect_stats_has_six_sections_and_no_sudo(self):
+        # Six sections depuis 2026.11.045 : PROC_UNIT (cgroup → unité systemd).
         cmd = WHITELISTED_COMMANDS["collect_stats"]
-        for section in ("HIVE_STAT", "HIVE_GPU", "NVSMI", "PS_MINERS", "UPTIME"):
+        for section in ("HIVE_STAT", "HIVE_GPU", "NVSMI", "PS_MINERS", "PROC_UNIT", "UPTIME"):
             assert f"### {section}" in cmd
         assert "sudo" not in cmd
         assert cmd.rstrip().endswith("exit 0")

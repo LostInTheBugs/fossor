@@ -99,7 +99,7 @@ WHITELISTED_COMMANDS: dict[str, str] = {
         echo '### PROC_UNIT'
         # 2026.11.045 : unité systemd réelle de chaque mineur candidat.  Un
         # processus HiveOS lancé depuis /root/... ne porte aucun marqueur
-        # Fossor : son cgroup est la seule preuve lisible sans sudo.
+        # Fossor : son cgroup est la seule preuve lisible sans élever les droits.
         for p in $(ps -eo pid=,args= 2>/dev/null | grep -Ei 'stratum|srbminer|cpuminer|wam-miner|xmrig|generatetoaddress|mine[-_]|miner[.]sh|--api-port|--pool|--url|korshd|bitcoind|-cli ' | grep -v grep | awk '{print $1}'); do
           u=$(tail -1 /proc/$p/cgroup 2>/dev/null | sed 's|.*/||')
           if [ -n "$u" ]; then printf '%s %s\n' "$p" "$u"; fi

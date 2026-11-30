@@ -13,7 +13,9 @@ import re
 from typing import Any
 
 SECTION_MARK = "### "
-SECTIONS = ("CPU", "MEM", "GPU_NVIDIA", "GPU_COMPUTE", "PS_MINERS", "PROC_UNIT", "GPU_PCI", "VIRT", "OS")
+# PROC_UNIT n'appartient pas à detect_hw : c'est une vue de processus
+# vivants, collectée par ``collect_stats`` (cf. app.stats_parser.SECTIONS).
+SECTIONS = ("CPU", "MEM", "GPU_NVIDIA", "GPU_COMPUTE", "PS_MINERS", "GPU_PCI", "VIRT", "OS")
 
 # Flags the spec cares about (§4.2), in display order.
 USEFUL_FLAGS = ("aes", "avx2", "avx512f")
@@ -433,7 +435,7 @@ def parse_detect_hw(stdout: str) -> dict[str, Any]:
         "cpu": cpu,
         "gpus": gpus,
         "gpu_compute": parse_gpu_compute(
-            sections["GPU_COMPUTE"], sections["PS_MINERS"], sections["PROC_UNIT"]
+            sections["GPU_COMPUTE"], sections["PS_MINERS"]
         ),
         "virt": parse_virt(sections["VIRT"]),
     }

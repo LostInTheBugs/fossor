@@ -26,6 +26,10 @@ class TestCommandShape:
         for section in SECTIONS:
             assert f"'### {section}'" in command
 
+    def test_proc_unit_belongs_to_collect_stats_only(self):
+        assert "### PROC_UNIT" not in WHITELISTED_COMMANDS["detect_hw"]
+        assert "### PROC_UNIT" in WHITELISTED_COMMANDS["collect_stats"]
+
     def test_command_is_read_only(self):
         command = WHITELISTED_COMMANDS["detect_hw"]
         for forbidden in ("sudo", "rm -", "> /", "mkdir", "systemctl", "nvidia-smi -r", "tee "):
