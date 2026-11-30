@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026.11.050 — 2026-11-30
+
+### Mises à jour des mineurs
+
+- **Binaire cherché par son nom canonique** dans l'archive (SRBMiner : `SRBMiner-MULTI`) et installé sous le nom du profil, pour que la commande du profil reste valable.
+
+## 2026.11.049 — 2026-11-30
+
+### Mises à jour des mineurs
+
+- **Veille des releases GitHub** (SRBMiner en premier) : les versions publiées sont relevées et un badge signale sur les profils celles qui sont disponibles.
+- **Préparation dans Fossor** : l'archive d'une version est téléchargée, le MD5 publié est obligatoire, le SHA256 est enregistré, le binaire est extrait et vérifié.
+- **Installation à côté de l'ancienne version**, une machine à la fois : la nouvelle version est posée dans son propre dossier, l'ancienne reste en place.
+- **Vérification pendant N minutes** : après démarrage, la machine est suivie ; en cas de baisse de performance ou de plantage, retour automatique à l'ancienne version.
+- **Déploiement progressif** sur le parc, machine après machine, sans arrêter les autres.
+- **HiveOS en proposition seulement** : rien n'est appliqué sur ces machines.
+- **Rien d'automatique par défaut** : la veille comme les mises à jour ne partent que sur action explicite.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
