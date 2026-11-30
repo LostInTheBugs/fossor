@@ -217,8 +217,23 @@ def _restore(db, profile, saved: dict[str, Any]) -> None:
     db.refresh(profile)
 
 
-def _switch(db, profile, prepared) -> None:
-    old_dir = M.install_dir(profile.software, profile.version)
+def installed_dir(db, profile, machine) -> str:
+    """Dossier réellement installé sur **cette** machine (chemin de l'installation)."""
+    row = (
+        db.query(ProfileInstallation)
+        .filter(
+            ProfileInstallation.profile_id == profile.id,
+            ProfileInstallation.machine_id == machine.id,
+        )
+        .first()
+    )
+    if row is not None and str(row.path or "").strip():
+        return str(row.path).rsplit("/", 1)[0]
+    return M.install_dir(profile.software, profile.version)
+
+
+def _switch(db, profile, prepared, old_dir: str | None = None) -> None:
+    old_dir = old_dir or M.install_dir(profile.software, profile.version)
     profile.version = prepared.version
     profile.sha256 = prepared.sha256
     profile.binary_path = prepared.binary_name
@@ -312,7 +327,7 @@ def _script_steps(profile, prepared, machine, user: str) -> list[R.Step]:
 
 def _rollback_steps(profile, saved: dict[str, Any], user: str, new_version: str) -> list[R.Step]:
     current = M.install_dir(profile.software, new_version)
-    previous = M.install_dir(profile.software, saved["version"])
+    previous = saved.get("installed_dir") or M.install_dir(profile.software, saved["version"])
     unit = _unit_path(profile)
     return [
         R.Step("retour du chemin dans l'unité", R._sudo(user, "sed", "-i", f"s|{current}|{previous}|g", unit)),
@@ -371,6 +386,8 @@ async def apply(
     baseline = baseline_hashrate(db, profile, machine)
     before = runtime(db, profile, machine)
     saved = snapshot(profile)
+    old_dir = installed_dir(db, profile, machine)
+    saved["installed_dir"] = old_dir
     user = R.service_user(machine)
     row = _run(
         db,
@@ -396,7 +413,7 @@ async def apply(
             raise UpgradeError(f"archive reçue : SHA256 {remote or 'illisible'} != préparé {prepared.sha256}")
         for step in _script_steps(profile, prepared, machine, user)[2:]:
             await _exec(machine, step, runner)
-        _switch(db, profile, prepared)
+        _switch(db, profile, prepared, old_dir)
         verified = await verify(
             db, profile, machine,
             baseline=baseline, min_pct=pct, minutes=minutes,
@@ -499,10 +516,14 @@ def runs(db, profile) -> list[dict[str, Any]]:
 
 async def deploy(db, profile, machines=None, **kwargs) -> dict[str, Any]:
     """Machine par machine ; la suivante seulement après une réussite."""
+    from app import pilotage as PIL
+
     targets = list(machines) if machines is not None else candidate_machines(db, profile)
     reports: list[dict[str, Any]] = []
     for machine in targets:
-        report = await apply(db, profile, machine, **kwargs)
+        call = dict(kwargs)
+        call["simulated"] = PIL.simulated_for(db, machine)
+        report = await apply(db, profile, machine, **call)
         reports.append(report)
         if report.get("action") == "proposal":
             return {"ok": True, "reports": reports, "stopped_at": "", "proposal_only": True}

@@ -82,7 +82,7 @@ td{padding:8px 6px;border-bottom:1px solid #232b37;vertical-align:top}
       <div class="field"><label>Machine</label><select id="binMachine"></select></div>
     </div>
     <div class="actions" style="margin-top:10px">
-      <button class="btn" id="adoptBtn">Adopter le binaire installé</button>
+      <button class="btn sm" id="updateBtn" title="Installer la version préparée sur la machine choisie ; retour arrière automatique si la vérification échoue">⬆️ Mettre à jour sur cette machine</button> <button class="btn sm outline" id="continueBtn" title="Machine par machine, arrêt au premier échec">⏩ Poursuivre sur les autres</button> <button class="btn" id="adoptBtn">Adopter le binaire installé</button>
       <button class="btn outline" id="importBinBtn">Téléverser dans Fossor</button>
       <span class="help" id="binState"></span>
     </div>
@@ -339,6 +339,21 @@ const showInstalls=async()=>{
     `<div>${i.machine} · ${i.source} · ${i.sha256.slice(0,12)}… · ${i.path}</div>`).join('')
     ||'Aucune installation adoptée pour ce profil.';
 };
+const updateAction=async(path,label,one)=>{
+  const profile=$('#binProfile').value;
+  if(!profile){toast('Profil requis');return;}
+  const body=one?{machine_id:Number($('#binMachine').value)}:{};
+  $('#binState').textContent=label+'…';
+  const r=await api(path.replace('{id}',profile),{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  const data=r?await r.json().catch(()=>({})):{};
+  if(r&&r.ok){
+    if(data.action==='proposal'){toast('HiveOS : proposition seulement');$('#binState').textContent=data.message||'';}
+    else if(data.ok===false){$('#binState').textContent='Arrêté à '+(data.stopped_at||'?');}
+    else {toast(label+' : OK');$('#binState').textContent='';}
+    await showInstalls();
+  } else {$('#binState').textContent=(data&&data.detail)||'Échec';}
+};
 const binAction=async(path,label)=>{
   const profile=$('#binProfile').value, machine=$('#binMachine').value;
   if(!profile||!machine){toast('Profil et machine requis');return;}
@@ -352,6 +367,8 @@ const binAction=async(path,label)=>{
 $('#adoptBtn').onclick=()=>binAction('/api/miner/profiles/{id}/adopt','Adoption');
 $('#importBinBtn').onclick=()=>binAction('/api/miner/profiles/{id}/binary/import','Import');
 $('#binProfile').onchange=showInstalls;
+$('#updateBtn').onclick=()=>updateAction('/api/miner/profiles/{id}/update/apply','Mise à jour',true);
+$('#continueBtn').onclick=()=>updateAction('/api/miner/profiles/{id}/update/deploy','Poursuite',false);
 
 $('#logoutBtn').onclick=async()=>{
   await fetch('/api/logout',{method:'POST',credentials:'include'});

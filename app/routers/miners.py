@@ -611,6 +611,64 @@ async def apply_profile_update(
     return report
 
 
+@router.put("/miner/update/settings")
+def write_miner_update_settings(
+    data: dict, db: Session = Depends(get_db), _user=Depends(require_login)
+):
+    """Réglages : vérification (minutes, seuil %) et mise à jour auto (défaut : non)."""
+    from app import miner_updates as MU
+
+    try:
+        values = MU.save_settings(db, data or {})
+    except MU.UpdateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(
+        db,
+        None,
+        "miner-update-settings",
+        "ok",
+        f"auto={values['auto_update']} · {values['verify_minutes']} min · {values['hashrate_min_pct']} %",
+    )
+    return values
+
+
+@router.post("/miner/profiles/{profile_id}/update/deploy")
+async def deploy_profile_update(
+    profile_id: int,
+    data: dict | None = None,
+    db: Session = Depends(get_db),
+    _user=Depends(require_login),
+):
+    """Déploiement progressif : machine par machine, arrêt au premier échec."""
+    from app import miner_upgrade as UP
+
+    data = data or {}
+    profile = _get_profile(db, profile_id)
+    machines = None
+    if data.get("machine_ids"):
+        machines = [_machine(db, int(machine_id)) for machine_id in data["machine_ids"]]
+    try:
+        report = await UP.deploy(
+            db,
+            profile,
+            machines,
+            version=data.get("version"),
+            verify_minutes=data.get("verify_minutes"),
+            hashrate_min_pct=data.get("hashrate_min_pct"),
+        )
+    except UP.UpgradeError as exc:
+        _audit(db, None, "miner-update-deploy", "fail", f"{profile.name} : {exc}")
+        raise HTTPException(status_code=409, detail=str(exc))
+    _audit(
+        db,
+        None,
+        "miner-update-deploy",
+        "ok" if report.get("ok") else "stopped",
+        f"{profile.name} : {len(report.get('reports', []))} machine(s), arrêt {report.get('stopped_at') or 'aucun'}",
+    )
+    return report
+
+
 @router.get("/miner/profiles/{profile_id}")
 def read_profile(profile_id: int, db: Session = Depends(get_db), _user=Depends(require_login)):
     return profile_to_dict(_get_profile(db, profile_id))
