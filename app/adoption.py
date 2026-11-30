@@ -1254,6 +1254,8 @@ def build_item(
             "mining_cmdline": str(mining.get("mining_command") or ""),
         }
     )
+    if internal_mining:
+        profile["internal_mining"] = True
     # Le compte d'origine pilote l'unité ; fossor n'intervient que par sudo.
     unit_user = account
     workdir = datadir if solo else (cwd if cwd.startswith("/") else (binary.rsplit("/", 1)[0] if "/" in binary else "/"))
@@ -1288,6 +1290,14 @@ def build_item(
             and not token.lower().startswith(("-daemon=", "--daemon="))
         ]
         daemon_name = str(mining.get("daemon") or binary.rsplit("/", 1)[-1]).lower()
+        # Minage interne : le nœud mine seul, les réglages viennent de la conf
+        # (déjà lue par le démon) mais l'unité les rend explicites pour que le
+        # profil décrive ce qui tourne réellement.
+        if internal_mining and conf_mining["workers"]:
+            if not any(token.startswith("-gen=") for token in unit_argv):
+                unit_argv.append("-gen=1")
+            if not any(token.startswith("-genproclimit=") for token in unit_argv):
+                unit_argv.append("-genproclimit=" + str(conf_mining["workers"]))
         if daemon_name in ("bitcoind", "korshd") or daemon_name.endswith("coind"):
             unit_argv.append("-daemon=0")
     elif installed_binary and unit_argv:
@@ -1361,7 +1371,7 @@ def build_item(
         blocked = cli_reason or f"CLI {cli or '?'} introuvable ou non exécutable dans le répertoire du démon"
     elif solo and wallet_denied:
         blocked = "droits insuffisants : wallet.dat de " + str(miner.get("datadir") or "?") + " illisible sans sudo -n"
-    elif solo and not wallet_present and not mining.get("address"):
+    elif solo and not internal_mining and not wallet_present and not mining.get("address"):
         blocked = f"wallet.dat introuvable dans {datadir} : sauvegarde impossible"
     existing_unit: dict[str, Any] | None = None
     if unit["name"] in set(units):
@@ -1442,6 +1452,17 @@ def build_item(
             + truncate_wallet(str(mining["address"]))
             + " ; aucune sauvegarde locale possible, l'adresse n'est ni affichée ni journalisée."
         )
+    if solo and wallet_backup_present and not wallet_present:
+        warnings.append(
+            "wallet.dat absent mais " + wallet_backup_path + " présent ("
+            + str(int(wallet_backup_info.get("size") or 0))
+            + " octets) : copie datée avant toute action, l'adresse de minage reste externe."
+        )
+    if internal_mining:
+        warnings.append(
+            "minage interne au nœud (gen=1, genproclimit=" + str(conf_mining["workers"])
+            + ") : une seule unité, le nœud mine lui-même ; aucun wallet.dat local requis."
+        )
     if os_kind == "hiveos":
         warnings.append(
             "HiveOS : vérifier que l'unité reste activée après reboot "
@@ -1470,6 +1491,8 @@ def build_item(
         "wallet": wallet_path,
         "wallet_present": wallet_present,
         "wallet_size": wallet_size,
+        "wallet_backup": wallet_backup_path,
+        "wallet_backup_present": wallet_backup_present,
         "pool": miner.get("pool") or "",
         "threads": miner.get("threads") or 0,
         "api_port": miner.get("api_port"),
@@ -1912,6 +1935,23 @@ def solo_steps(item: dict[str, Any], *, when: str | None = None) -> list[dict[st
                 f"test -s {_sq(wallet)} && cp -p {_sq(wallet)} {_sq(backup)} && chmod 600 {_sq(backup)} "
                 f"&& test \"$(stat -c %s {_sq(wallet)})\" = \"$(stat -c %s {_sq(backup)})\" "
                 f"&& test \"$(sha256sum < {_sq(wallet)} | cut -d' ' -f1)\" = \"$(sha256sum < {_sq(backup)} | cut -d' ' -f1)\" "
+                f"&& echo WALLET_BACKUP_OK"
+            ),
+            "backup": backup,
+        }
+    elif item.get("wallet_backup_present"):
+        source = str(item.get("wallet_backup") or "")
+        backup = f"{source}{WALLET_BACKUP_TAG}{when}"
+        wallet_step = {
+            "key": "wallet",
+            "label": (
+                "wallet.dat absent : copie datée de wallet-backup.dat avant toute action "
+                "(droits 600, taille et empreinte)"
+            ),
+            "command": (
+                f"test -s {_sq(source)} && cp -p {_sq(source)} {_sq(backup)} && chmod 600 {_sq(backup)} "
+                f"&& test \"$(stat -c %s {_sq(source)})\" = \"$(stat -c %s {_sq(backup)})\" "
+                f"&& test \"$(sha256sum < {_sq(source)} | cut -d' ' -f1)\" = \"$(sha256sum < {_sq(backup)} | cut -d' ' -f1)\" "
                 f"&& echo WALLET_BACKUP_OK"
             ),
             "backup": backup,
@@ -2401,7 +2441,27 @@ def _search_command(names: Sequence[str], dirs: Sequence[str] = ()) -> str:
     )
 
 
-def _probe_command(wallets: Sequence[str], clis: Sequence[str]) -> str:
+def _conf_command(datadirs: Sequence[str]) -> str:
+    """Contenu des ``*.conf`` de chaque datadir (lecture seule, sudo -n)."""
+    lines: list[str] = []
+    for raw in datadirs:
+        path = _clean_path(raw)
+        if not path:
+            continue
+        lines += [
+            "echo " + _sq("CONF " + path),
+            "for f in " + _sq(path + "/") + "*.conf; do [ -f \"$f\" ] || continue; "
+            "echo \"FILE $f\"; sudo -n cat \"$f\" 2>/dev/null || cat \"$f\" 2>/dev/null; "
+            "echo EOFILE; done",
+        ]
+    if not lines:
+        return ""
+    return "sh -c " + _sq("\n".join(lines))
+
+
+def _probe_command(
+    wallets: Sequence[str], clis: Sequence[str], datadirs: Sequence[str] = (),
+) -> str:
     lines: list[str] = []
     for raw in clis:
         path = _clean_path(raw)
@@ -2514,8 +2574,15 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
             if not datadir and absolute:
                 datadir = absolute.rsplit("/", 1)[0] + "/data"
             wallets.append(_wallet_path(datadir))
+            if datadir and datadir not in datadirs:
+                datadirs.append(datadir)
             if absolute:
                 cli_dirs.append(absolute.rsplit("/", 1)[0])
+    confs: dict[str, str] = {}
+    conf_command = _conf_command(datadirs)
+    if conf_command:
+        _s, conf_text, _e = await runner(conf_command)
+        confs = parse_files(conf_text)
     search = _search_command(
         names, [value.rsplit("/", 1)[0] for value in binaries.values() if "/" in value]
     )
@@ -2558,9 +2625,13 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
         match.group(1)
         for body in scripts.values()
         for match in _ADDRESS_FILE_RE.finditer(body or "")
+    } | script_address_paths(scripts) | {
+        datadir.rstrip("/") + "/" + name
+        for datadir in datadirs
+        for name in ("mining-addresses.txt", "mining-address.txt", "address.txt")
     })
     if address_paths:
-        _s, address_text, _e = await runner(_read_files_command(address_paths[:5]))
+        _s, address_text, _e = await runner(_read_files_command(address_paths[:8]))
         address_files = parse_files(address_text)
 
     execs: dict[str, dict[str, str]] = {}
@@ -2607,6 +2678,7 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "proc": proc,
         "scripts": scripts,
         "address_files": address_files,
+        "confs": confs,
         "cli_ok": cli_ok,
         "clis": clis,
         "denied": denied,
