@@ -520,13 +520,16 @@ async def deploy(db, profile, machines=None, **kwargs) -> dict[str, Any]:
 
     targets = list(machines) if machines is not None else candidate_machines(db, profile)
     reports: list[dict[str, Any]] = []
+    proposals = 0
     for machine in targets:
         call = dict(kwargs)
         call["simulated"] = PIL.simulated_for(db, machine)
         report = await apply(db, profile, machine, **call)
         reports.append(report)
+        # HiveOS : proposition consignée, la machine suivante continue.
         if report.get("action") == "proposal":
-            return {"ok": True, "reports": reports, "stopped_at": "", "proposal_only": True}
+            proposals += 1
+            continue
         if report.get("action") != "updated":
             return {
                 "ok": False,
@@ -534,4 +537,10 @@ async def deploy(db, profile, machines=None, **kwargs) -> dict[str, Any]:
                 "stopped_at": machine.name,
                 "remaining": [m.name for m in targets[len(reports):]],
             }
-    return {"ok": True, "reports": reports, "stopped_at": "", "remaining": []}
+    return {
+        "ok": True,
+        "reports": reports,
+        "stopped_at": "",
+        "remaining": [],
+        "proposal_only": bool(targets) and proposals == len(targets),
+    }
