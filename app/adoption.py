@@ -1202,6 +1202,44 @@ def unit_for(
     }
 
 
+def _launcher_script(launcher: dict[str, Any], *, cwd: str = "") -> dict[str, Any]:
+    """Script de minage lancé par un screen (``./mine-bigcoin.sh 10``).
+
+    Le démon est détaché (parent 1) : sa ligne de commande ne dit plus qui mine.
+    La table ``ps`` garde la ligne ``SCREEN -dmS <nom> ./mine-…`` et c'est ce
+    script, avec son argument de workers, qui boucle sur ``generatetoaddress``
+    par RPC (constat prod 2026.11.047 : plan à une seule unité, ``mine_unit``
+    nul, minage arrêté dès l'adoption).  Aucune valeur inventée : sans screen
+    vérifié ni commande lisible, le dictionnaire est vide.
+    """
+    if str((launcher or {}).get("mode") or "") != "screen":
+        return {}
+    if not launcher.get("verified"):
+        return {}
+    try:
+        tokens = shlex.split(str(launcher.get("command") or ""))
+    except ValueError:
+        return {}
+    if not tokens:
+        return {}
+    head = tokens[0]
+    base = head.rsplit("/", 1)[-1].lower()
+    if base.endswith(("-cli", "-tx", "-util")) or base.endswith("coind") or base.startswith("bitcoin"):
+        return {}
+    if not (base.endswith((".sh", ".bash")) or head.startswith(("./", "/"))):
+        return {}
+    path = head
+    if not path.startswith("/"):
+        path = (str(cwd or "").rstrip("/") + "/" + path[2:]) if str(cwd or "").startswith("/") else ""
+    if not path:
+        return {}
+    workers = 0
+    for token in tokens[1:]:
+        if token.isdigit() and 1 <= int(token) <= 256:
+            workers = int(token)
+    return {"path": path, "workers": workers, "command": " ".join(tokens)}
+
+
 def _launcher_workers(launcher: dict[str, Any]) -> int:
     """Nombre de workers passé au lanceur screen (``./mine-bigcoin.sh 10``)."""
     if str((launcher or {}).get("mode") or "") != "screen":
@@ -1266,9 +1304,19 @@ def build_item(
             mining["workers"] = conf_mining["workers"]
         if not mining.get("address") and conf_mining["address"]:
             mining["address"] = conf_mining["address"]
+    # Le screen prouve le script de minage et son nombre de workers, même quand
+    # son corps n'a pas été lu : le nœud détaché ne dit plus qui mine.
+    launcher_script = _launcher_script(launcher, cwd=cwd) if solo else {}
+    script_mining = bool(launcher_script.get("path"))
+    if script_mining and not mining.get("mining_command"):
+        if not mining.get("workers"):
+            mining["workers"] = int(launcher_script.get("workers") or 0)
+        mining["mining_script"] = str(launcher_script["path"])
     # Minage interne : le nœud mine lui-même (gen=1 + genproclimit), aucun
     # client RPC à relancer. Une seule unité, celle du nœud.
-    internal_mining = bool(solo and conf_mining["gen"] and not mining.get("mining_command"))
+    internal_mining = bool(
+        solo and conf_mining["gen"] and not mining.get("mining_command") and not script_mining
+    )
     # La ligne du démon doit porter le datadir détecté. Un README ou une ligne
     # affichée peut fournir un faux argv (constat prod 2026.11.046) : on ne le
     # retient que s'il est cohérent, sinon la ligne de commande du processus fait foi.
@@ -1375,7 +1423,7 @@ def build_item(
         review_argv[0] = installed_binary or binary
     unit_review = unit_for(profile, review_argv, user=unit_user, cwd=workdir)
     mine_unit = None
-    if solo and mining.get("mining_command") and mining.get("daemon_argv"):
+    if solo and (mining.get("mining_command") or script_mining) and mining.get("daemon_argv"):
         loop = "while :; do " + str(mining["mining_command"]) + "; sleep 30; done"
         mine_script = str(mining.get("mining_script") or "")
         # Le script d'origine est repris tel quel quand Fossor l'a lu : il lit
@@ -1413,6 +1461,16 @@ def build_item(
                     str(mining["mining_command"]), str(mining.get("address") or "")
                 )
                 + "\n"
+            )
+        elif mine_script and script_mining:
+            # Script non lu : le screen prouve son nom et ses workers, pas sa
+            # boucle. L'opérateur doit voir ce qui mine, sans adresse.
+            mine_unit["review"] += (
+                "# "
+                + mine_script.rsplit("/", 1)[-1]
+                + " boucle sur generatetoaddress par RPC ("
+                + str(int(mining.get("workers") or 0))
+                + " workers) : le nœud ne mine pas lui-même\n"
             )
 
     warnings: list[str] = []
