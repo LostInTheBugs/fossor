@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026.11.048 — 2026-11-30
+
+### Adoption
+
+- **argv nettoyé** : l'argv lu dans un script est débarrassé des redirections et des opérateurs shell avant analyse, plus aucun fragment de redirection n'est pris pour un argument.
+- **Garde-fou `ExecStart`** : toute unité dont l'`ExecStart` contiendrait une redirection est bloquée, l'adoption s'arrête avant écriture.
+- **`screen` = seconde unité** : le script de minage lancé dans un `screen` devient la seconde unité du nœud ; plus de minage interne « gen=1 » supposé.
+
+## 2026.11.047 — 2026-11-30
+
+### Adoption
+
+- **Seule une vraie commande shell est retenue comme lanceur du démon** : un commentaire ou un `echo` n'est plus pris pour des arguments ; le datadir est obligatoire dans l'unité d'un nœud.
+
+### Minage interne au nœud
+
+- **Profil solo à une seule unité** (`gen=1`) : les workers sont repris du lanceur, et un wallet rangé dans un sous-dossier est reconnu.
+
 ## 2026.11.020 (en cours)
 
 ### Benchmark de puissance — fin
