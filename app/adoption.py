@@ -318,6 +318,22 @@ def _screen_of(proc: dict[str, Any], chain: Sequence[dict[str, Any]]) -> dict[st
     return {}
 
 
+def _screen_launch_command(tree: Sequence[dict[str, Any]], session: str) -> str:
+    """Commande passée à ``screen -dmS <session> …`` (argv du processus SCREEN)."""
+    for row in tree or []:
+        text = str(row.get("args") or "")
+        tokens = text.split()
+        if not tokens:
+            continue
+        head = tokens[0].rsplit("/", 1)[-1].lower()
+        if not head.startswith("screen"):
+            continue
+        match = re.search(r"(?:^|\s)-[A-Za-z]*S\s+(\S+)\s+(.+)$", text)
+        if match and session_name(match.group(1)) == session:
+            return match.group(2).strip()
+    return ""
+
+
 def _boot_entry(
     binary: str, args: str, chain_args: str,
     mapping: dict[str, str], scripts: dict[str, str],
@@ -408,6 +424,7 @@ def launcher_of(
             "screen": session,
             "screens": list(dict.fromkeys(session_name(s) for s in sessions)),
             "sty": screen_info["sty"],
+            "command": _screen_launch_command(tree, session),
         })
         boot = _boot_entry(binary, args, chain_args, autostart or {}, scripts)
         if boot:
@@ -1233,7 +1250,7 @@ def build_item(
                 + " au lieu de " + datadir
             )
     wallet_path = (
-        str(wallet.get("path") or _wallet_path(datadir)) if solo else ""
+        str((wallet or {}).get("path") or _wallet_path(datadir)) if solo else ""
     )
     wallet_info = dict(wallet or {})
     wallet_present = bool(wallet_info.get("present")) if wallet_info else False
@@ -1320,8 +1337,15 @@ def build_item(
         mine_script = str(mining.get("mining_script") or "")
         # Le script d'origine est repris tel quel quand Fossor l'a lu : il lit
         # lui-même l'adresse dans son fichier (mining-address.txt), qui n'entre
-        # donc ni dans l'unité, ni dans le plan.
-        mine_args = ["/bin/sh", mine_script] if mine_script else ["/bin/sh", "-c", loop]
+        # donc ni dans l'unité, ni dans le plan. Son argument de workers est
+        # celui du lanceur screen (« ./mine-bigcoin.sh 10 »), sinon le script
+        # retombe sur « nproc - 1 » et le profil ne décrit plus ce qui tourne.
+        if mine_script:
+            mine_args = ["/bin/sh", mine_script]
+            if re.search(r"(?:^|/)mine-", mine_script) and int(mining.get("workers") or 0):
+                mine_args.append(str(int(mining["workers"])))
+        else:
+            mine_args = ["/bin/sh", "-c", loop]
         mine_profile = {"name": str(profile["name"]) + " mine", "coin": profile.get("coin") or "?"}
         mine_unit = unit_for(
             mine_profile, mine_args, user=unit_user, cwd=workdir,
@@ -1329,7 +1353,7 @@ def build_item(
         )
         mine_review = unit_for(
             mine_profile,
-            ["/bin/sh", mine_script]
+            list(mine_args)
             if mine_script
             else ["/bin/sh", "-c", mask_solo_command(loop, str(mining.get("address") or ""))],
             user=unit_user,
@@ -1337,6 +1361,16 @@ def build_item(
             depends_on=unit["name"], restart_sec=30,
         )
         mine_unit = {**mine_unit, "review": mine_review["content"]}
+        if mine_script and mining.get("mining_command"):
+            # Revue seule : le script exécuté mine bien, mais l'opérateur doit
+            # voir la boucle qu'il contient (adresse masquée).
+            mine_unit["review"] += (
+                "# boucle de minage : "
+                + mask_solo_command(
+                    str(mining["mining_command"]), str(mining.get("address") or "")
+                )
+                + "\n"
+            )
 
     warnings: list[str] = []
     blocked = ""
@@ -2043,6 +2077,15 @@ def rollback_for(item: dict[str, Any], *, when: str | None = None) -> list[dict[
     account = item["account"]
     cwd = str(item.get("datadir") or (item.get("process") or {}).get("cwd") or "")
     inner = (f"cd {_sq(cwd)} && " if cwd else "") + "exec " + relaunch
+    # Un nœud lancé par un script screen (``./mine-bigcoin.sh 10``) se relance
+    # par CE script, pas par le seul démon : sinon les workers de minage
+    # manquent après le retour arrière.
+    launcher = dict(item.get("launcher") or {})
+    launch_command = str(launcher.get("command") or "")
+    process_cwd = str((item.get("process") or {}).get("cwd") or cwd)
+    screen_inner = (
+        (f"cd {_sq(process_cwd)} && " if process_cwd else "") + "exec " + launch_command
+    ) if launch_command else inner
     actions: list[dict[str, Any]] = [
         {
             "key": "stop_unit",
@@ -2068,9 +2111,8 @@ def rollback_for(item: dict[str, Any], *, when: str | None = None) -> list[dict[
                 else "relance de l'ancien processus, commande absolue, même compte"
             ),
             "command": _sudo(
-                f"runuser -u {_sq(account)} -- screen -dmS {_sq(str((item.get('launcher') or {}).get('screen')))} {relaunch}"
-                if (item.get("launcher") or {}).get("mode") == "screen"
-                and (item.get("launcher") or {}).get("screen")
+                f"runuser -u {_sq(account)} -- screen -dmS {_sq(str(launcher.get('screen')))} sh -c {_sq(screen_inner)}"
+                if launcher.get("mode") == "screen" and launcher.get("screen")
                 else f"runuser -u {_sq(account)} -- sh -c {_sq(inner)}"
             ),
         },
@@ -2482,6 +2524,19 @@ def _probe_command(
                 "elif ! test -r $(dirname " + _sq(path) + ") 2>/dev/null; then echo " + _sq("W " + path) + " -2; "
                 "else echo " + _sq("W " + path) + " -1; fi"
             )
+    # Wallet d'un nœud : à la racine du datadir ou dans un sous-répertoire de
+    # wallet (``data/miner/wallet.dat`` pour un wallet descripteur), plus la
+    # sauvegarde manuelle ``wallet-backup.dat``.
+    for raw in datadirs:
+        path = _clean_path(raw)
+        if not path:
+            continue
+        lines.append(
+            "for f in " + _sq(path) + "/wallet.dat " + _sq(path) + "/*/wallet.dat "
+            + _sq(path) + "/wallet-backup.dat; do "
+            "if sudo -n test -f \"$f\" 2>/dev/null; then echo \"W $f $(sudo -n stat -c %s \"$f\" 2>/dev/null)\"; "
+            "elif test -f \"$f\" 2>/dev/null; then echo \"W $f $(stat -c %s \"$f\")\"; fi; done"
+        )
     if not lines:
         return ""
     return "sh -c " + _sq("\n".join(lines))
@@ -2556,6 +2611,7 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
     names: list[str] = []
     wallets: list[str] = []
     cli_dirs: list[str] = []
+    datadirs: list[str] = []
     binaries: dict[str, str] = {}
     for miner in miners or []:
         pid = str(miner.get("pid") or "")
@@ -2647,7 +2703,7 @@ async def read_host(runner, miners: Sequence[dict[str, Any]]) -> dict[str, Any]:
         clis[pid] = info
         if info["path"]:
             resolved.append(str(info["path"]))
-    probe = _probe_command(wallets, resolved)
+    probe = _probe_command(wallets, resolved, datadirs)
     cli_ok: dict[str, bool] = {}
     wallet_info: dict[str, dict[str, Any]] = {}
     if probe:
@@ -2711,6 +2767,26 @@ def _enrich_solo(
     }
 
 
+def _pick_wallet(
+    wallets: dict[str, dict[str, Any]], datadir: str,
+) -> tuple[str, dict[str, Any] | None]:
+    """``wallet.dat`` du datadir, y compris dans un sous-répertoire de wallet."""
+    base = str(datadir or "").rstrip("/")
+    if not base:
+        return "", None
+    exact = base + "/wallet.dat"
+    for path in [exact] + sorted(p for p in wallets if p != exact):
+        info = dict(wallets.get(path) or {})
+        if not path.endswith("/wallet.dat"):
+            continue
+        if path != exact and not path.startswith(base + "/"):
+            continue
+        if info.get("present"):
+            return path, {**info, "path": path}
+    info = dict(wallets.get(exact) or {})
+    return exact, ({**info, "path": exact} if info else None)
+
+
 async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, include_secrets: bool = False) -> dict[str, Any]:
     """Plan d'adoption en lecture seule. Aucune commande d'écriture."""
     miners = [dict(m) for m in (miners or [])]
@@ -2746,7 +2822,16 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             scripts=host["scripts"],
             autostart=host["autostart"],
         )
-        wallet_path = _wallet_path(str(miner.get("datadir") or "")) if str(miner.get("kind")) == "solo" else ""
+        if str(miner.get("kind")) == "solo":
+            wallet_path, wallet_choice = _pick_wallet(host["wallets"], str(miner.get("datadir") or ""))
+            backup_path = str(miner.get("datadir") or "").rstrip("/") + "/wallet-backup.dat"
+            backup_info = dict(host["wallets"].get(backup_path) or {})
+            if backup_info.get("present"):
+                backup_info["path"] = backup_path
+            else:
+                backup_info = {}
+        else:
+            wallet_path, wallet_choice, backup_info = "", None, {}
         item = build_item(
             miner,
             raw_args=raw,
@@ -2757,10 +2842,12 @@ async def build_plan(runner, machine, miners: Sequence[dict[str, Any]], *, inclu
             proc=facts,
             units=host["units"],
             unit_files=host["unit_files"],
-            wallet=host["wallets"].get(wallet_path) if wallet_path else None,
+            wallet=wallet_choice,
+            wallet_backup=backup_info,
             cli_ok=host["cli_ok"],
             scripts=host["scripts"],
             address_files=host.get("address_files") or {},
+            confs=host.get("confs") or {},
         )
         conflict = touches_existing_unit(list(steps_for(item)) + list(rollback_for(item)), host["units"])
         own = str((item.get("_unit") or {}).get("name") or "")
