@@ -165,8 +165,15 @@ async def test_succes_installe_a_cote_bascule_et_conserve_l_ancienne_version(tmp
         assert report["verified"]["hashrate_hs"] == 96.0
         db.refresh(profile)
         assert profile.version == "3.8.4"
-        assert profile.binary_path == MEMBER
+        assert profile.binary_path == "srbminer_compute"
         assert "/opt/fossor/miners/srbminer/3.8.4/" in profile.cmdline
+        # le binaire extrait est posé sous le nom du profil, dans le dossier de version
+        assert any(
+            "3.8.4/SRBMiner-Multi-3-8-4/srbminer_compute" in c
+            and "/opt/fossor/miners/srbminer/3.8.4/srbminer_compute" in c
+            and "install -m 0755" in c
+            for c in calls
+        )
         assert any("restart fossor-miner-rig-srb.service" in c for c in calls)
         assert any("3.8.4" in c and "install -d" in c for c in calls)
         assert not any("rm -rf /opt/fossor/miners/srbminer/3.8.3" in c for c in calls)

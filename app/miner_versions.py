@@ -19,6 +19,7 @@ import zipfile
 from typing import Any
 
 from app import binaries
+from app import miner_catalogue as MC
 from app import miner_updates as MU
 from app.models import MinerVersion
 
@@ -72,16 +73,8 @@ def _members(blob: bytes, kind: str) -> list[tuple[str, bytes]]:
         return found
 
 
-def extract_binary(blob: bytes, kind: str, expected: str) -> tuple[str, bytes]:
-    """Binaire attendu (``binary_path``) dans l'archive ; refuse l'ambiguïté."""
-    wanted = str(expected or "").strip().lstrip("./")
-    if not wanted:
-        raise MU.UpdateError("profil sans binary_path : binaire attendu inconnu")
-    if kind == "elf":
-        return os.path.basename(wanted), blob
-    members = _members(blob, kind)
-    if not members:
-        raise MU.UpdateError("archive sans fichier : binaire attendu introuvable")
+def _matches(members: list[tuple[str, bytes]], wanted: str) -> list[tuple[str, bytes]]:
+    """Fichiers de l'archive correspondant à ``wanted``, du plus précis au moins précis."""
     exact = [(name, data) for name, data in members if name.lstrip("./") == wanted]
     nested = [
         (name, data)
@@ -90,12 +83,37 @@ def extract_binary(blob: bytes, kind: str, expected: str) -> tuple[str, bytes]:
     ]
     base = os.path.basename(wanted)
     by_base = [(name, data) for name, data in members if os.path.basename(name) == base]
-    candidates = exact or nested or by_base
+    return exact or nested or by_base
+
+
+def extract_binary(
+    blob: bytes, kind: str, expected: str, canonical: str = ""
+) -> tuple[str, bytes]:
+    """Binaire attendu dans l'archive ; refuse l'ambiguïté.
+
+    ``expected`` est le ``binary_path`` du profil (nom local possible, ex.
+    ``srbminer_compute``) ; ``canonical`` est le nom publié par l'éditeur (ex.
+    ``SRBMiner-MULTI``), cherché seulement si le nom local n'apparaît pas.
+    """
+    wanted = str(expected or "").strip().lstrip("./")
+    if not wanted:
+        raise MU.UpdateError("profil sans binary_path : binaire attendu inconnu")
+    if kind == "elf":
+        return os.path.basename(wanted), blob
+    members = _members(blob, kind)
+    if not members:
+        raise MU.UpdateError("archive sans fichier : binaire attendu introuvable")
+    candidates = _matches(members, wanted)
+    label = wanted
+    canonical = str(canonical or "").strip().lstrip("./")
+    if not candidates and canonical:
+        candidates = _matches(members, canonical)
+        label = f"{wanted} (nom canonique {canonical})"
     if not candidates:
-        raise MU.UpdateError(f"binaire attendu absent de l'archive : {wanted}")
+        raise MU.UpdateError(f"binaire attendu absent de l'archive : {label}")
     if len(candidates) > 1:
         names = ", ".join(sorted(name for name, _ in candidates)[:4])
-        raise MU.UpdateError(f"binaire attendu ambigu dans l'archive : {wanted} ({names})")
+        raise MU.UpdateError(f"binaire attendu ambigu dans l'archive : {label} ({names})")
     name, data = candidates[0]
     if not data:
         raise MU.UpdateError(f"binaire vide dans l'archive : {name}")
@@ -137,7 +155,9 @@ def prepare(db, profile, version: str | None = None, downloader=None) -> dict[st
         raise MU.UpdateError(str(exc)) from exc
     if kind not in ("tar.gz", "tar.xz", "zip", "elf"):
         raise MU.UpdateError(f"format d'archive non géré : {kind}")
-    binary_name, binary_bytes = extract_binary(blob, kind, profile.binary_path)
+    binary_name, binary_bytes = extract_binary(
+        blob, kind, profile.binary_path, MC.canonical_binary(profile.software)
+    )
     binary_sha256 = hashlib.sha256(binary_bytes).hexdigest()
     try:
         stored = binaries.save_binary(f"{profile.uuid}-{info['version']}", blob)

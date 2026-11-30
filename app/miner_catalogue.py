@@ -258,6 +258,26 @@ _ALGOS: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
+#: Nom canonique du binaire publié dans l'archive de chaque logiciel.  Le
+#: ``binary_path`` d'un profil est un nom local (ex. ``srbminer_compute``) : la
+#: préparation cherche d'abord ce nom, puis ce nom canonique.
+BINARIES: dict[str, str] = {
+    "srbminer": "SRBMiner-MULTI",
+    "lolminer": "lolMiner",
+    "bzminer": "bzminer",
+    "xmrig": "xmrig",
+    "t-rex": "t-rex",
+    "rigel": "rigel",
+    "gminer": "miner",
+    "cpuminer-opt": "cpuminer",
+}
+
+
+def canonical_binary(software: str) -> str:
+    """Nom du binaire dans l'archive officielle, vide si le logiciel est inconnu."""
+    return BINARIES.get(str(software or "").strip().lower(), "")
+
+
 _SOFTWARE_META: dict[str, dict[str, Any]] = {
     "xmrig": {
         "name": "XMRig", "platforms": _BOTH,
@@ -325,6 +345,7 @@ def _build() -> dict[str, Any]:
             {
                 "id": software_id,
                 **meta,
+                "binary": BINARIES.get(software_id, ""),
                 "source": SOURCES[software_id],
                 "retrieved": RETRIEVED,
                 "algos": copy.deepcopy(_ALGOS[software_id]),

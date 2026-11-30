@@ -236,7 +236,8 @@ def _switch(db, profile, prepared, old_dir: str | None = None) -> None:
     old_dir = old_dir or M.install_dir(profile.software, profile.version)
     profile.version = prepared.version
     profile.sha256 = prepared.sha256
-    profile.binary_path = prepared.binary_name
+    # ``binary_path`` reste le nom local du profil : le binaire extrait a été
+    # installé sous ce nom, la cmdline n'a que le dossier de version à changer.
     profile.binary_source = "fossor"
     profile.binary_stored = prepared.archive_path
     profile.binary_kind = "tar.gz"
@@ -304,25 +305,36 @@ def _unit_path(profile) -> str:
 def _script_steps(profile, prepared, machine, user: str) -> list[R.Step]:
     old_dir = M.install_dir(profile.software, profile.version)
     new_dir = M.install_dir(profile.software, prepared.version)
+    # Le binaire de l'archive est posé **sous le nom du profil** : la cmdline du
+    # profil reste valable, seul le dossier de version change.
+    name = str(profile.binary_path or "").strip().lstrip("./") or prepared.binary_name
+    extracted = f"{new_dir}/{str(prepared.binary_name or name).lstrip('/').lstrip('./')}"
     binary = M.binary_path(
         {
             "software": profile.software,
             "version": prepared.version,
-            "binary_path": prepared.binary_name,
+            "binary_path": name,
         }
     )
     tmp = f"/tmp/fossor-miner-{prepared.sha256[:12]}.tar.gz"
     unit = _unit_path(profile)
-    return [
+    steps = [
         R.Step("dossier de la nouvelle version", R._sudo(user, "install", "-d", "-m", "0755", new_dir)),
         R.Step("empreinte de l'archive", R._sudo(user, "sha256sum", tmp)),
         R.Step("extraction à côté", R._sudo(user, "tar", "-xf", tmp, "-C", new_dir), timeout=R.INSTALL_TIMEOUT),
+    ]
+    if extracted != binary:
+        steps.append(
+            R.Step("binaire sous le nom du profil", R._sudo(user, "install", "-m", "0755", extracted, binary))
+        )
+    steps += [
         R.Step("binaire présent", R._sudo(user, "test", "-f", binary)),
         R.Step("binaire exécutable", R._sudo(user, "chmod", "0755", binary)),
         R.Step("bascule de l'unité", R._sudo(user, "sed", "-i", f"s|{old_dir}|{new_dir}|g", unit)),
         R.Step("rechargement systemd", R._sudo(user, "systemctl", "daemon-reload")),
         R.Step("redémarrage de l'unité", R._sudo(user, "systemctl", "restart", M.unit_name({"name": profile.name}))),
     ]
+    return steps
 
 
 def _rollback_steps(profile, saved: dict[str, Any], user: str, new_version: str) -> list[R.Step]:
@@ -427,7 +439,7 @@ async def apply(
 
     if verified["ok"]:
         record_installation(db, profile, machine, prepared.sha256, M.binary_path(
-            {"software": profile.software, "version": prepared.version, "binary_path": prepared.binary_name}
+            {"software": profile.software, "version": prepared.version, "binary_path": profile.binary_path}
         ), "updated")
         _finish(
             db, row, "ok", verified, verified_hashrate=verified.get("hashrate_hs"),
