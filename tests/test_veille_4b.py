@@ -46,10 +46,11 @@ async def test_tick_posts_prompt_and_counts_analysis(client, monkeypatch):
 
     captured = {}
 
-    def fake_post(provider, api_key, prompt):
+    def fake_post(provider, api_key, prompt, session_id=None):
         captured["provider"] = provider
         captured["key"] = api_key
         captured["prompt"] = prompt
+        captured["session_id"] = session_id
         db2 = SessionLocal()
         try:
             db2.add(

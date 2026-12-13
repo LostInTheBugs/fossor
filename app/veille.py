@@ -209,7 +209,12 @@ def current_journal() -> list[dict]:
 # --------------------------------------------------------------------------
 
 
-def _post_chat(provider: dict, api_key: str | None, prompt: str) -> httpx.Response:
+def _post_chat(
+    provider: dict,
+    api_key: str | None,
+    prompt: str,
+    session_id: str | None = None,
+) -> httpx.Response:
     base_url = (provider.get("base_url") or "").strip().rstrip("/")
     payload = {
         "model": provider.get("model") or "hermes-agent",
@@ -222,6 +227,11 @@ def _post_chat(provider: dict, api_key: str | None, prompt: str) -> httpx.Respon
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if session_id:
+        # Sans en-tête, le gateway Hermes dérive l'id de session d'un hash
+        # (system prompt + 1er message user) : prompt de veille identique à
+        # chaque tick → tous les ticks s'empilent dans une seule session.
+        headers["X-Hermes-Session-Id"] = f"fossor-veille-{session_id}"
     client = httpx.Client(
         timeout=httpx.Timeout(connect=15.0, read=_read_timeout_s, write=30.0, pool=15.0)
     )
@@ -246,11 +256,19 @@ def _cancel_http() -> None:
             pass
 
 
-def _post_chat_before(provider: dict, api_key: str | None, prompt: str, tick: _Tick):
+def _post_chat_before(
+    provider: dict,
+    api_key: str | None,
+    prompt: str,
+    tick: _Tick,
+    session_id: str | None = None,
+):
     """Appelle le provider sans jamais dépasser la borne du tick.
 
     Le thread d'appel est isolé : au-delà de l'échéance, le client HTTP est
     fermé (annulation) et le tick est clos en ``timeout``, verrou rendu.
+    ``session_id`` est l'id du tick : il devient l'en-tête de session Hermes,
+    ce qui donne une session neuve par tick de veille.
     """
     global _read_timeout_s
     remaining = max(1.0, min(float(TICK_TIMEOUT_S), tick.remaining_s()))
@@ -259,7 +277,7 @@ def _post_chat_before(provider: dict, api_key: str | None, prompt: str, tick: _T
 
     def _call() -> None:
         try:
-            box["response"] = _post_chat(provider, api_key, prompt)
+            box["response"] = _post_chat(provider, api_key, prompt, session_id)
         except BaseException as exc:  # annulation ou erreur réseau
             box["error"] = exc
 
@@ -382,7 +400,9 @@ def run_tick(
             },
         )
 
-        response, error = _post_chat_before(provider, api_key, build_prompt(fossor_url), tick)
+        response, error = _post_chat_before(
+            provider, api_key, build_prompt(fossor_url), tick, tick.id
+        )
 
         if response is not None and response.status_code != 200:
             error = f"HTTP {response.status_code} : {response.text[:200]}"

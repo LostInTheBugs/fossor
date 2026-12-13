@@ -2,6 +2,11 @@
 
 ## 2026.11.020 (en cours)
 
+### Veille — une session Hermes par tick
+
+- **En-tête `X-Hermes-Session-Id`** : `app/veille.py` envoie `fossor-veille-<tick_id>` à chaque tick. Sans en-tête, le gateway Hermes dérive l'id de session d'un hash (system prompt + 1er message user) ; le prompt de veille étant identique à chaque tick, tous les ticks s'empilaient dans une seule session (~120k tokens de contexte par appel). Le bouton « Tester » (`ai_client.py`) reste sans en-tête.
+- **Test** : `tests/test_veille_session.py` — deux ticks, deux en-têtes distincts préfixés `fossor-veille-` et portant l'id du tick, `extra_body` toujours fusionné ; transport `httpx.MockTransport`, aucun appel réseau.
+
 ### Benchmark de puissance — fin
 
 - **Tâche de fond** : `POST /api/benchmark/{id}/execute` répond `202` + id, le run se déroule hors de la requête HTTP ; la page suit l'état par polling. `/api/version` reste sous la seconde pendant un benchmark lent.
