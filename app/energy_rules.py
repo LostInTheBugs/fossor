@@ -227,6 +227,10 @@ def decide(
         eligible: list[dict[str, Any]] = []
         for device in machine.get("devices") or []:
             uuid = device.get("uuid") or ""
+            if uuid in excluded:
+                # Exclu = jamais touché, quel que soit le mode (audit 12/2026).
+                entry["untouched"].append({"uuid": uuid, "why": "device exclu par la règle"})
+                continue
             if device.get("external"):
                 entry["untouched"].append({
                     "uuid": uuid,
@@ -253,12 +257,6 @@ def decide(
             keep_target = int(rule.get("keep_devices", 1))
             for device in ordered:
                 uuid = device.get("uuid") or ""
-                if uuid in excluded:
-                    entry["actions"].append({
-                        "uuid": uuid, "action": "stop",
-                        "why": "device exclu par la règle",
-                    })
-                    continue
                 if kept < keep_target:
                     kept += 1
                     entry["actions"].append({

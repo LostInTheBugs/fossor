@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid as uuid_lib
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -96,6 +97,24 @@ async def ping(actor: str = Depends(require_hermes_token)):
     return {"ok": True, "actor": actor, "service": "fossor"}
 
 
+def _auto_launch_brief(auto: Rule | None) -> dict[str, Any]:
+    """État réel de la règle auto_launch, décrit sans ambiguïté pour Hermes."""
+    enabled = bool(auto is not None and auto.enabled)
+    params = (auto.params or {}) if auto is not None else {}
+    gpu = enabled and bool(params.get("gpu"))
+    cpu = enabled and bool(params.get("cpu"))
+    if gpu or cpu:
+        kinds = " et ".join(k for k, on in (("GPU", gpu), ("CPU", cpu)) if on)
+        note = (
+            f"Lancement automatique actif ({kinds}) : une proposition acceptée par Fossor "
+            "est approuvée et lancée sans validation humaine, en réel sur les machines "
+            "armées (simulé sinon). Ne proposer que des candidats complets et vérifiés."
+        )
+    else:
+        note = "Lancement automatique inactif : une proposition attend la validation de Fred."
+    return {"enabled": enabled, "stage": "4b", "gpu": gpu, "cpu": cpu, "note": note}
+
+
 @router.get("/context")
 def context(db: Session = Depends(get_db), _actor: str = Depends(require_hermes_token)):
     """Contexte de veille : règles actives, campagnes, catalogue, capacité, dernière analyse."""
@@ -128,11 +147,7 @@ def context(db: Session = Depends(get_db), _actor: str = Depends(require_hermes_
             for rule in active
         ],
         "disabled_rules": [rule.id for rule in rules if not rule.enabled],
-        "auto_launch": {
-            "enabled": bool(auto.enabled) if auto is not None else False,
-            "stage": "4b",
-            "note": "Aucun lancement automatique dans cette étape : déposer une proposition.",
-        },
+        "auto_launch": _auto_launch_brief(auto),
         "campaigns": {
             "running": [_campaign_brief(db, campaign) for campaign in running],
             "proposed": [_campaign_brief(db, campaign) for campaign in proposed],

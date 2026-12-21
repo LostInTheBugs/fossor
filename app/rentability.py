@@ -229,11 +229,14 @@ def rank_rows(
 
 
 def proposal(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Meilleur net positif : la proposition de token par défaut."""
+    """Meilleur net positif : la proposition de token par défaut.
+
+    Aucun net positif connu → aucune proposition (jamais un token à perte).
+    """
     for row in rows:
         if row.get("net_eur_day") is not None and row["net_eur_day"] > 0:
             return row
-    return rows[0] if rows else None
+    return None
 
 
 class Market:

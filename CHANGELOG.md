@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026.12.002 (en cours)
+
+### Audit (suite) — points restés ouverts
+
+- **Heures chères — devices exclus** (`app/energy_rules.py`) : un device listé dans `exclude_device_uuids` est désormais laissé intact dans les trois modes (couper, réduire, power limit) et apparaît dans « hors règle ». Avant, il était ignoré en mode « couper » et explicitement arrêté en mode « réduire ».
+- **Heures chères — simulation** (`app/rule_runner.py`) : `simulate: false` envoyé à `POST /api/energy/rule/evaluate` ne force plus le réel. Seul l'armement des machines concernées décide ; un appelant ne peut que forcer la simulation.
+- **Rentabilité** (`app/rentability.py`) : sans net positif connu, aucun token n'est proposé (avant : le premier de la liste, même à perte).
+- **Propositions Hermes** (`app/rules.py`) : l'âge minimal de la fenêtre de fraîcheur (`min_hours`) est vérifié (`candidate_too_new`) ; une durée spec CPU limitée est vérifiée (`cpu_duration_too_long`) ; une date de fin est requise quand la durée GPU ou une durée CPU limitée est active (`gpu_end_required`, `cpu_end_required`).
+- **Import d'analyses par URL** (`app/analyses.py`) : refus de la boucle locale, du lien-local (169.254.x), des adresses non spécifiées, multicast ou réservées, des ports du démon Docker (2375/2376) et des identifiants dans l'URL ; chaque redirection est contrôlée. Les adresses du LAN restent permises (cas `mining-analyses.json`).
+- **Contexte Hermes** (`app/routers/hermes.py`) : `auto_launch` décrit l'état réel (GPU/CPU actifs, lancement sans validation humaine sur machines armées) au lieu de « aucun lancement automatique dans cette étape ».
+- **Page Profils** (`static/profiles.html`) : la section binaires / installations / mises à jour plantait (`.json()` appelé sur une réponse déjà décodée par `api()`). Corrigé, et tous les champs venant de l'API sont échappés.
+- **Page Machines** (`static/machines.html`) : nom, hôte, utilisateur SSH, OS et sudo échappés ; la suppression relit le nom au lieu de l'injecter dans `onclick`.
+- **Tests** : `tests/test_audit_suite_122026.py` (21 cas) ; `tests/test_finitions_018.py` arme explicitement la machine pour tester la reprise réelle.
+
 ## 2026.12.001 — 2026-12-22
 
 ### Exposition réseau — défaut sur la boucle locale (changement de comportement)
