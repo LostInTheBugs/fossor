@@ -413,7 +413,10 @@ def _clean_devices(db: Session, devices: list[dict]) -> list[dict]:
             label = machine.name
         key = device_uuid or f"machine:{machine.id}"
         if key in seen:
-            continue
+            raise HTTPException(
+                status_code=400,
+                detail=f"Device {label or device_uuid or machine.name} listé deux fois",
+            )
         seen.add(key)
         clean.append(
             {
@@ -465,10 +468,18 @@ def create_campaign(data: dict, db: Session = Depends(get_db), _user=Depends(req
     coin = str(data.get("coin") or profile.coin).strip().upper()
     if not coin or len(coin) > 20 or not coin.isalnum():
         raise HTTPException(status_code=400, detail="coin : 2 à 20 caractères alphanumériques")
-    try:
-        start_at, end_at = C.validate_window(data.get("start_at"), data.get("end_at"))
-    except C.CampaignError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    refusals = C.campaign_refusals(
+        db,
+        start_at=data.get("start_at"),
+        end_at=data.get("end_at"),
+        devices=list(data.get("devices") or []),
+    )
+    if refusals:
+        raise HTTPException(
+            status_code=400,
+            detail="Campagne refusée : " + " ; ".join(item["message"] for item in refusals),
+        )
+    start_at, end_at = C.validate_window(data.get("start_at"), data.get("end_at"))
     devices = _clean_devices(db, data.get("devices") or [])
     try:
         mode = V.normalize_mode(data.get("execution_mode") or profile.execution_mode, V.DEFAULT_SPEC_MODE)
@@ -571,6 +582,23 @@ def delete_campaign(campaign_id: int, db: Session = Depends(get_db), _user=Depen
 
 
 # ── Transitions ───────────────────────────────────────────────────────
+def _refuse_invalid_definition(db: Session, campaign: Campaign) -> None:
+    """Refuse une campagne dont la définition n'est plus valable (409)."""
+    rows = db.query(CampaignDevice).filter(CampaignDevice.campaign_id == campaign.id).all()
+    refusals = C.campaign_refusals(
+        db,
+        start_at=campaign.start_at,
+        end_at=campaign.end_at,
+        devices=[{"machine_id": row.machine_id, "device_uuid": row.device_uuid} for row in rows],
+        exclude_campaign_id=campaign.id,
+    )
+    if refusals:
+        raise HTTPException(
+            status_code=409,
+            detail="Campagne refusée : " + " ; ".join(item["message"] for item in refusals),
+        )
+
+
 def _transition(campaign: Campaign, target: str) -> None:
     try:
         C.ensure_transition(campaign.status, target)
@@ -585,6 +613,7 @@ def approve_campaign(
     data = data or {}
     campaign = _get(db, campaign_id)
     _transition(campaign, "approved")
+    _refuse_invalid_definition(db, campaign)
     if "confirm_overload" in data:
         campaign.confirm_overload = bool(data["confirm_overload"])
     C.apply_transition(campaign, "approved")
@@ -608,6 +637,7 @@ async def start_campaign(
 ):
     """« Démarrer maintenant » : la fenêtre commence à l'instant, le tick agit."""
     campaign = _get(db, campaign_id)
+    _refuse_invalid_definition(db, campaign)
     if campaign.status != "approved":
         raise HTTPException(
             status_code=409,

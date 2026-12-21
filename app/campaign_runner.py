@@ -830,6 +830,19 @@ async def _start(db: Any, campaign: Any, moment: datetime, backend: Any, simulat
     except M.ProfileError as exc:
         profile_error = str(exc)
 
+    from app.models import CampaignDevice
+
+    definition_refusals = C.campaign_refusals(
+        db,
+        start_at=campaign.start_at,
+        end_at=campaign.end_at,
+        devices=[
+            {"machine_id": row.machine_id, "device_uuid": row.device_uuid}
+            for row in db.query(CampaignDevice).filter(CampaignDevice.campaign_id == campaign.id)
+        ],
+        exclude_campaign_id=campaign.id,
+    )
+
     verdict = C.preflight(
         # La simulation ne contacte jamais la machine : l'injoignabilité n'est
         # bloquante que pour une campagne réelle.
@@ -839,6 +852,9 @@ async def _start(db: Any, campaign: Any, moment: datetime, backend: Any, simulat
         psu_worst_pct=psu_worst_pct(db, targets),
         confirm_overload=bool(campaign.confirm_overload),
     )
+    if definition_refusals:
+        verdict["blocking"].extend(definition_refusals)
+        verdict["ok"] = False
     if not verdict["ok"]:
         messages = [item["message"] for item in verdict["blocking"]]
         for item in verdict["blocking"]:

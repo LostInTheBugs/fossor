@@ -2,6 +2,12 @@
 
 ## 2026.11.020 (en cours)
 
+### Campagnes — validation à la création, l'approbation et le lancement
+
+- **Contrôle central `app/campaigns.py` (`campaign_refusals`)** : refus explicite (`code`, `message`) pour une durée nulle ou négative / fin avant début / date invalide, une machine désactivée, un device désactivé ou absent, un device dont le rôle n'autorise pas le spec mining, un même device listé deux fois, un device déjà occupé par une campagne en cours (`approved`, `running`, `stopping`).
+- **Branchements** : `POST /api/campaigns` (400), `POST /api/campaigns/{id}/approve` et `/start` (409), et l'étape de lancement du planificateur (`app/campaign_runner.py`) qui marque la campagne `failed` avec les messages journalisés. `_clean_devices` refuse désormais les doublons au lieu de les ignorer silencieusement.
+- **Tests** : `tests/test_campaigns_validation_audit.py` — chaque cas de refus à la création, à l'approbation et au démarrage.
+
 ### Propositions Hermes — données manquantes refusées
 
 - **Fenêtre de fraîcheur et part réseau max** (`app/rules.py`, `validate_proposal`) : quand la règle est active, une proposition dont le candidat omet `age_hours` ou `network_share_pct` est refusée avec les codes `candidate_age_missing` / `network_share_missing` (raison journalisée dans l'audit par la route `/api/hermes/proposals`). Une proposition incomplète ne peut donc plus contourner les deux règles : elle n'est ni approuvable ni lancée automatiquement. Règle désactivée : le champ reste facultatif.

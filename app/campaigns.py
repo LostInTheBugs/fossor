@@ -215,6 +215,94 @@ def preflight(
     return {"ok": not blocking, "blocking": blocking, "warnings": warnings, "psu": psu}
 
 
+def campaign_refusals(
+    db: Any,
+    *,
+    start_at: Any,
+    end_at: Any,
+    devices: list[dict[str, Any]],
+    exclude_campaign_id: int | None = None,
+) -> list[dict[str, str]]:
+    """Refus explicites d'une campagne, à la création, l'approbation et le lancement.
+
+    Chaque entrée ``{code, message}`` est affichable telle quelle.  Contrôles :
+    fenêtre (date invalide, durée nulle ou négative, fin avant début), machine
+    désactivée, device désactivé/absent ou hors spec mining, device listé deux
+    fois, device déjà occupé par une campagne en cours.
+    """
+    from app.models import Campaign, CampaignDevice, Device, Machine
+
+    refusals: list[dict[str, str]] = []
+    try:
+        validate_window(start_at, end_at)
+    except CampaignError as exc:
+        refusals.append({"code": "invalid_window", "message": str(exc)})
+
+    items = list(devices or [])
+    if not items:
+        refusals.append({"code": "no_device", "message": "Au moins un device est requis"})
+        return refusals
+
+    busy: set[str] = set()
+    query = (
+        db.query(CampaignDevice.device_uuid)
+        .join(Campaign, Campaign.id == CampaignDevice.campaign_id)
+        .filter(Campaign.status.in_(("approved", "running", "stopping")))
+    )
+    if exclude_campaign_id is not None:
+        query = query.filter(Campaign.id != exclude_campaign_id)
+    for (uuid_value,) in query.all():
+        if uuid_value:
+            busy.add(str(uuid_value))
+
+    seen: set[str] = set()
+    for item in items:
+        machine_id = item.get("machine_id")
+        device_uuid = (str(item.get("device_uuid") or "").strip()) or None
+        key = device_uuid or f"machine:{machine_id}"
+        if key in seen:
+            refusals.append(
+                {
+                    "code": "device_duplicate",
+                    "message": f"Device {device_uuid or machine_id} listé deux fois dans la campagne",
+                }
+            )
+            continue
+        seen.add(key)
+        if not machine_id:
+            refusals.append({"code": "machine_missing", "message": "Device sans machine"})
+            continue
+        machine = db.query(Machine).filter(Machine.id == int(machine_id)).first()
+        if machine is None:
+            refusals.append({"code": "machine_missing", "message": f"Machine {machine_id} introuvable"})
+            continue
+        if not machine.enabled:
+            refusals.append({"code": "machine_disabled", "message": f"Machine {machine.name} désactivée"})
+        if not device_uuid:
+            continue
+        device = db.query(Device).filter(Device.uuid == device_uuid).first()
+        if device is None or device.machine_id != machine.id:
+            refusals.append(
+                {"code": "device_missing", "message": f"Device {device_uuid} absent de {machine.name}"}
+            )
+            continue
+        label = " ".join(part for part in (device.vendor, device.model) if part) or device_uuid
+        if not device.enabled_for_mining or not device.present:
+            refusals.append({"code": "device_disabled", "message": f"Device {label} désactivé ou absent"})
+        if (getattr(device, "role", None) or "default_and_spec") != "default_and_spec":
+            refusals.append(
+                {
+                    "code": "device_role_not_allowed",
+                    "message": f"Device {label} : rôle « {device.role} » — seul « token par défaut + spec mining » est autorisé",
+                }
+            )
+        if device_uuid in busy:
+            refusals.append(
+                {"code": "device_busy", "message": f"Device {label} déjà occupé par une campagne en cours"}
+            )
+    return refusals
+
+
 def summary_line(campaign: Any) -> str:
     """Une ligne lisible pour une notification ou un journal."""
     status = STATUS_LABELS.get(getattr(campaign, "status", ""), getattr(campaign, "status", "?"))
