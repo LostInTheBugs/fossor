@@ -174,20 +174,22 @@ const api=async(url,opts={})=>{
   const data=await res.json().catch(()=>({}));
   return {ok:res.ok,status:res.status,data:data};
 };
+// Échappement HTML de tout texte venant de l'API avant innerHTML.
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let PROFILES=[],DEFAULT_ID=null;
 
 const rows=()=>{
   if(!PROFILES.length){$('#tableWrap').style.display='none';$('#emptyMsg').style.display='block';return;}
   $('#tableWrap').style.display='';$('#emptyMsg').style.display='none';
   $('#body').innerHTML=PROFILES.map(p=>`<tr>
-    <td><b>${p.name}</b>${p.enabled?'':' <span class="chip off">inactif</span>'}${p.update_available?` <span class="chip on" title="Version ${p.update_version} publiée par l'éditeur">MAJ ${p.update_version}</span>`:''}</td>
-    <td>${p.coin}</td>
-    <td><span class="chip off">${p.software}</span></td>
-    <td class="mono">${p.pool}</td>
-    <td>${p.execution_mode}</td>
-    <td class="mono">${p.binary_path}<br>${p.sha256.slice(0,12)}…</td>
+    <td><b>${esc(p.name)}</b>${p.enabled?'':' <span class="chip off">inactif</span>'}${p.update_available?` <span class="chip on" title="Version ${esc(p.update_version)} publiée par l'éditeur">MAJ ${esc(p.update_version)}</span>`:''}</td>
+    <td>${esc(p.coin)}</td>
+    <td><span class="chip off">${esc(p.software)}</span></td>
+    <td class="mono">${esc(p.pool)}</td>
+    <td>${esc(p.execution_mode)}</td>
+    <td class="mono">${esc(p.binary_path)}<br>${esc(String(p.sha256||'').slice(0,12))}…</td>
     <td>${p.id===DEFAULT_ID?'<span class="chip on">défaut</span>':`<button class="btn sm outline" onclick="setDefault(${p.id})">Définir</button>`}</td>
-    <td><button class="btn sm outline" onclick="edit(${p.id})">✏️</button> <button class="btn sm outline" onclick="duplicate(${p.id})" title="Dupliquer ce profil vers une autre machine (sans installation ni lancement)">📄</button> <button class="btn sm danger" onclick="del(${p.id},'${p.name.replace(/'/g,"\\'")}')">🗑️</button></td>
+    <td><button class="btn sm outline" onclick="edit(${p.id})">✏️</button> <button class="btn sm outline" onclick="duplicate(${p.id})" title="Dupliquer ce profil vers une autre machine (sans installation ni lancement)">📄</button> <button class="btn sm danger" onclick="del(${p.id})">🗑️</button></td>
   </tr>`).join('');
 };
 
@@ -245,7 +247,7 @@ const duplicate=async(id)=>{
   if(!machines.length){toast('Aucune machine cible','err');return;}
   DUP=p;
   $('#dupSource').textContent=p.name+' — '+p.coin;
-  $('#dupMachine').innerHTML=machines.map(m=>`<option value="${m.id}">${m.name}</option>`).join('');
+  $('#dupMachine').innerHTML=machines.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('');
   $('#dupName').value=p.name+' (copie)';
   $('#dupErr').textContent='';
   $('#dupModal').classList.add('open');
@@ -307,7 +309,8 @@ const uploadBinary=async()=>{
   };
   reader.readAsDataURL(file);
 };
-const del=async(id,name)=>{
+const del=async(id)=>{
+  const name=(PROFILES.find(p=>p.id===id)||{}).name||('#'+id);
   if(!confirm('Supprimer le profil « '+name+' » ?'))return;
   const r=await api('/api/miner/profiles/'+id,{method:'DELETE'});
   if(r&&r.ok){toast('Profil supprimé');await load();}
@@ -321,12 +324,12 @@ const setDefault=async(id)=>{
 
 const loadBinaries=async()=>{
   const [p,m]=await Promise.all([api('/api/miner/profiles'),api('/api/machines')]);
-  const profiles=(p&&p.ok)?await p.json():[];
-  const machines=(m&&m.ok)?await m.json():[];
+  const profiles=(p&&p.ok&&Array.isArray(p.data))?p.data:[];
+  const machines=(m&&m.ok&&Array.isArray(m.data))?m.data:[];
   const ps=$('#binProfile'), ms=$('#binMachine');
   if(!ps||!ms)return;
-  ps.innerHTML=profiles.map(x=>`<option value="${x.id}">${x.name} — ${x.coin}</option>`).join('');
-  ms.innerHTML=machines.filter(x=>x.machine_kind!=='asic').map(x=>`<option value="${x.id}">${x.name}</option>`).join('');
+  ps.innerHTML=profiles.map(x=>`<option value="${x.id}">${esc(x.name)} — ${esc(x.coin)}</option>`).join('');
+  ms.innerHTML=machines.filter(x=>x.machine_kind!=='asic').map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
   if(ps.value)await showInstalls();
 };
 const showInstalls=async()=>{
@@ -334,9 +337,9 @@ const showInstalls=async()=>{
   if(!id)return;
   const r=await api('/api/miner/profiles/'+id+'/installations');
   if(!r||!r.ok)return;
-  const data=await r.json();
+  const data=r.data||{};
   $('#binInstalls').innerHTML=(data.installations||[]).map(i=>
-    `<div>${i.machine} · ${i.source} · ${i.sha256.slice(0,12)}… · ${i.path}</div>`).join('')
+    `<div>${esc(i.machine)} · ${esc(i.source)} · ${esc(String(i.sha256||'').slice(0,12))}… · ${esc(i.path)}</div>`).join('')
     ||'Aucune installation adoptée pour ce profil.';
 };
 const updateAction=async(path,label,one)=>{
@@ -346,7 +349,7 @@ const updateAction=async(path,label,one)=>{
   $('#binState').textContent=label+'…';
   const r=await api(path.replace('{id}',profile),{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)});
-  const data=r?await r.json().catch(()=>({})):{};
+  const data=(r&&r.data)||{};
   if(r&&r.ok){
     if(data.action==='proposal'){toast('HiveOS : proposition seulement');$('#binState').textContent=data.message||'';}
     else if(data.ok===false){$('#binState').textContent='Arrêté à '+(data.stopped_at||'?');}
@@ -360,7 +363,7 @@ const binAction=async(path,label)=>{
   $('#binState').textContent=label+'…';
   const r=await api(path.replace('{id}',profile),{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({machine_id:Number(machine)})});
-  const data=r?await r.json().catch(()=>({})):{};
+  const data=(r&&r.data)||{};
   if(r&&r.ok){toast(label+' : OK');$('#binState').textContent='';await showInstalls();}
   else{$('#binState').textContent=(data&&data.detail)||'Échec';}
 };

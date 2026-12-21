@@ -292,9 +292,11 @@ async def evaluate(
     decision = ER.decide(
         rule, price_eur_kwh=float(price["price_eur_kwh"]), machines=payload
     )
-    if simulate is None:
+    if not simulate:
         # Décision par le parc concerné : réel seulement si toutes les
-        # machines impliquées sont armées (jamais le global).
+        # machines impliquées sont armées (jamais le global). Un appelant ne
+        # peut que forcer la simulation : ``simulate=False`` ne force jamais
+        # le réel sur une machine non armée (audit 12/2026).
         from app import pilotage
         from app.models import Machine
 

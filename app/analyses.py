@@ -15,8 +15,10 @@ from __future__ import annotations
 from app import miner_catalogue as MC
 
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -321,17 +323,66 @@ def analysis_to_dict(analysis: Analysis) -> dict[str, Any]:
     }
 
 
-def fetch_document(url: str) -> Any:
-    """Télécharge un JSON d'analyses depuis l'URL saisie dans l'écran d'import."""
-    parsed = urllib.parse.urlparse(url.strip())
+#: Ports du démon Docker (socket proxy) : jamais joints par l'import.
+_BLOCKED_PORTS = frozenset({2375, 2376})
+
+
+def check_import_url(url: str) -> None:
+    """Refuse une URL d'import qui viserait Fossor lui-même ou l'hôte Docker.
+
+    L'import sert à lire un JSON sur le LAN (ex. ``mining-analyses.json``) :
+    les adresses privées restent donc permises. Sont refusés : identifiants
+    dans l'URL, boucle locale, lien-local (métadonnées cloud 169.254.x),
+    adresses non spécifiées, multicast ou réservées, ports du démon Docker.
+    Chaque redirection est contrôlée de la même façon.
+    """
+    parsed = urllib.parse.urlsplit(url.strip())
     if parsed.scheme not in ("http", "https"):
         raise AnalysisError("URL invalide : http ou https attendu")
-    if not parsed.netloc:
+    if not parsed.hostname:
         raise AnalysisError("URL invalide : hôte manquant")
-    request = urllib.request.Request(url, headers={"User-Agent": "Fossor-import/1.0"})
+    if parsed.username or parsed.password:
+        raise AnalysisError("URL invalide : identifiants dans l'URL refusés")
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise AnalysisError("URL invalide : port incorrect") from exc
+    if port in _BLOCKED_PORTS:
+        raise AnalysisError(f"URL refusée : port {port} (démon Docker)")
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise AnalysisError(f"téléchargement impossible : hôte introuvable ({exc})") from exc
+    for info in infos:
+        address = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        if (
+            address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+            or address.is_multicast
+            or address.is_reserved
+        ):
+            raise AnalysisError(f"URL refusée : adresse {address} non autorisée pour un import")
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirection suivie seulement si sa cible passe ``check_import_url``."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        check_import_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_document(url: str) -> Any:
+    """Télécharge un JSON d'analyses depuis l'URL saisie dans l'écran d'import."""
+    check_import_url(url)
+    request = urllib.request.Request(url.strip(), headers={"User-Agent": "Fossor-import/1.0"})
+    opener = urllib.request.build_opener(_CheckedRedirect())
+    try:
+        with opener.open(request, timeout=15) as response:
             raw = response.read(MAX_DOWNLOAD + 1)
+    except AnalysisError:
+        raise
     except Exception as exc:  # réseau : message clair, jamais de trace
         raise AnalysisError(f"téléchargement impossible : {exc}") from exc
     if len(raw) > MAX_DOWNLOAD:

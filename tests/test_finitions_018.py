@@ -257,7 +257,23 @@ async def test_evaluation_au_prix_bas_appelle_restore(monkeypatch):
         return {"restored": [{"machine_id": 7}]}
 
     monkeypatch.setattr(RR, "restore", fake_restore)
+    # Réel seulement sur un parc armé : ``simulate=False`` ne suffit plus
+    # (audit 12/2026), la machine concernée doit être armée.
+    from app import pilotage
+    from app.models import Machine
+
+    monkeypatch.setattr(pilotage, "simulated_for", lambda db, machine: False)
     with SessionLocal() as db:
+        machine = Machine(
+            uuid="m-restore-018", name="rig-restore", host="10.99.0.8",
+            ssh_user="tester", auth_type="password", usage="gpu", enabled=True,
+        )
+        db.add(machine)
+        db.commit()
+        monkeypatch.setattr(
+            RR, "machines_payload",
+            lambda db, report: [{"machine_id": machine.id, "name": "rig-restore", "devices": []}],
+        )
         out = await RR.evaluate(db, simulate=False)
     assert calls
     assert out["restored"] == [{"machine_id": 7}]

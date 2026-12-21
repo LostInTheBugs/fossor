@@ -642,12 +642,20 @@ def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
     candidate = data.candidate
     if "freshness" in rules:
         max_hours = int(_param(rules, "freshness", "max_hours", 72))
+        min_hours = int(_param(rules, "freshness", "min_hours", 0))
         if candidate.age_hours is None:
             reasons.append(
                 _reason(
                     "candidate_age_missing",
                     "Âge du réseau absent : la règle « fenêtre de fraîcheur » est active — "
                     "proposition refusée, donnée requise",
+                )
+            )
+        elif candidate.age_hours < min_hours:
+            reasons.append(
+                _reason(
+                    "candidate_too_new",
+                    f"Candidat âgé de {candidate.age_hours:g} h — âge minimal {min_hours} h",
                 )
             )
         elif candidate.age_hours > max_hours:
@@ -694,9 +702,31 @@ def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
                         f"Durée {hours:.1f} h > durée spec GPU {max_hours} h",
                     )
                 )
-    if start_at and end_at and kinds == {"cpu"} and "cpu_duration" in rules:
-        if bool(_param(rules, "cpu_duration", "unlimited", True)):
-            pass  # sans limite : aucune contrainte de fin
+    cpu_limited = "cpu_duration" in rules and not bool(
+        _param(rules, "cpu_duration", "unlimited", True)
+    )
+    if start_at and end_at and kinds == {"cpu"} and cpu_limited:
+        start_moment = parse_iso(start_at)
+        end_moment = parse_iso(end_at)
+        limit = _param(rules, "cpu_duration", "hours", None)
+        if start_moment is not None and end_moment is not None and limit is not None:
+            hours = (end_moment - start_moment).total_seconds() / 3600.0
+            if hours > float(limit):
+                reasons.append(
+                    _reason(
+                        "cpu_duration_too_long",
+                        f"Durée {hours:.1f} h > durée spec CPU {float(limit):g} h",
+                    )
+                )
+    # Sans date de fin, une durée maximale active ne peut pas être vérifiée.
+    if not end_at and devices and kinds == {"gpu"} and "gpu_duration" in rules:
+        reasons.append(
+            _reason("gpu_end_required", "Date de fin requise : la règle « durée spec GPU » est active")
+        )
+    if not end_at and devices and kinds == {"cpu"} and cpu_limited:
+        reasons.append(
+            _reason("cpu_end_required", "Date de fin requise : la durée spec CPU est limitée")
+        )
 
     if data.analysis_id is not None:
         from app.models import Analysis
