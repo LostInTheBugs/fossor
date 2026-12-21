@@ -86,10 +86,23 @@ uvicorn app.main:app --reload --port 8008
 | `FOSSOR_ADMIN_PASSWORD` | Mot de passe admin, lu au premier démarrage seulement puis haché en base. | *(requis au 1er démarrage)* |
 | `FOSSOR_DATA_DIR` | Répertoire de la base SQLite et des sauvegardes de configuration. | `/data` |
 | `FOSSOR_PORT` | Port de l'hôte publié vers le 8008 du conteneur (Compose uniquement). | `8008` |
-| `FOSSOR_BIND` | Adresse d'écoute publiée par Compose ; `127.0.0.1` derrière un proxy TLS. | `0.0.0.0` |
+| `FOSSOR_BIND` | Adresse d'écoute publiée par Compose : `127.0.0.1` par défaut (boucle locale, proxy TLS devant) ; `0.0.0.0` ou l'IP précise de l'hôte pour exposer sur le LAN. | `127.0.0.1` |
 | `FOSSOR_COOKIE_SECURE` | Ajoute `Secure` au cookie de session (proxy HTTPS). | `false` |
 | `FOSSOR_UPDATE_CHECK_INTERVAL` | Secondes entre deux vérifications des releases GitHub ; `0` désactive la vérification de fond. | `3600` |
 | `DATABASE_URL` | Chaîne de connexion SQLAlchemy. | `sqlite:////data/fossor.db` |
+
+### Accès depuis le LAN
+
+Par défaut, Compose ne publie le port que sur la boucle locale de l'hôte (`127.0.0.1`) :
+seul un proxy TLS ou un tunnel local l'atteint. Pour utiliser Fossor depuis le réseau
+local, ajouter dans `.env` :
+
+```
+FOSSOR_BIND=0.0.0.0        # toutes les interfaces, ou l'IP précise de l'hôte
+```
+
+puis `docker compose up -d fossor`. Ne jamais exposer sur Internet sans HTTPS
+(`FOSSOR_COOKIE_SECURE=true` derrière le proxy).
 
 ## API
 

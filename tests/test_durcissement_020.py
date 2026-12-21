@@ -29,7 +29,7 @@ def test_cookie_secure_active_derriere_un_proxy_https(monkeypatch):
 
 def test_compose_bind_et_cookie_secure():
     text = (ROOT / "docker-compose.yml").read_text()
-    assert '"${FOSSOR_BIND:-0.0.0.0}:${FOSSOR_PORT:-8008}:8008"' in text
+    assert '"${FOSSOR_BIND:-127.0.0.1}:${FOSSOR_PORT:-8008}:8008"' in text
     assert "FOSSOR_COOKIE_SECURE=${FOSSOR_COOKIE_SECURE:-false}" in text
 
 

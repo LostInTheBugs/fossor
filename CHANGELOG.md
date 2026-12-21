@@ -2,6 +2,12 @@
 
 ## 2026.11.020 (en cours)
 
+### Exposition réseau — défaut sur la boucle locale (changement de comportement)
+
+- **`FOSSOR_BIND` passe de `0.0.0.0` à `127.0.0.1` par défaut** (`docker-compose.yml`) : sans variable explicite, le port n'est plus publié que sur la boucle locale de l'hôte. **Changement de comportement** : une installation utilisée depuis le LAN doit désormais définir `FOSSOR_BIND=0.0.0.0` (ou l'IP précise de l'hôte) dans `.env` avant de mettre à jour.
+- Documentation : `README.md` (tableau des variables + section « Accès depuis le LAN ») et `.env.example` (variable commentée).
+- **Tests** : `tests/test_reseau_bind_127.py` et `tests/test_durcissement_020.py` mis à jour — défaut `127.0.0.1`, documentation LAN.
+
 ### Authentification — la base fait foi
 
 - **`FOSSOR_ADMIN_PASSWORD` / `FOSSOR_ADMIN_PASSWORD_HASH` n'amorcent que la base vide** : dans `app/auth.py` (`login`), la base est lue d'abord ; l'environnement ne crée l'admin qu'au premier démarrage s'il n'existe aucun admin. Un mot de passe changé dans l'interface reste donc le seul valable, même si l'ancienne variable est toujours définie dans le conteneur. `app/database.py` (`_ensure_admin`) accepte aussi `FOSSOR_ADMIN_PASSWORD_HASH` à l'initialisation.
