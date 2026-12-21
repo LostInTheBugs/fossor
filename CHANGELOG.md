@@ -2,6 +2,11 @@
 
 ## 2026.11.020 (en cours)
 
+### Propositions Hermes — données manquantes refusées
+
+- **Fenêtre de fraîcheur et part réseau max** (`app/rules.py`, `validate_proposal`) : quand la règle est active, une proposition dont le candidat omet `age_hours` ou `network_share_pct` est refusée avec les codes `candidate_age_missing` / `network_share_missing` (raison journalisée dans l'audit par la route `/api/hermes/proposals`). Une proposition incomplète ne peut donc plus contourner les deux règles : elle n'est ni approuvable ni lancée automatiquement. Règle désactivée : le champ reste facultatif.
+- **Tests** : `tests/test_propositions_donnees_manquantes.py` — champ absent / présent conforme / présent hors limite, règle active puis inactive, pour chacune des deux règles.
+
 ### Exposition réseau — défaut sur la boucle locale (changement de comportement)
 
 - **`FOSSOR_BIND` passe de `0.0.0.0` à `127.0.0.1` par défaut** (`docker-compose.yml`) : sans variable explicite, le port n'est plus publié que sur la boucle locale de l'hôte. **Changement de comportement** : une installation utilisée depuis le LAN doit désormais définir `FOSSOR_BIND=0.0.0.0` (ou l'IP précise de l'hôte) dans `.env` avant de mettre à jour.

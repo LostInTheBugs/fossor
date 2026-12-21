@@ -640,18 +640,34 @@ def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
             )
 
     candidate = data.candidate
-    if candidate.age_hours is not None and "freshness" in rules:
+    if "freshness" in rules:
         max_hours = int(_param(rules, "freshness", "max_hours", 72))
-        if candidate.age_hours > max_hours:
+        if candidate.age_hours is None:
+            reasons.append(
+                _reason(
+                    "candidate_age_missing",
+                    "Âge du réseau absent : la règle « fenêtre de fraîcheur » est active — "
+                    "proposition refusée, donnée requise",
+                )
+            )
+        elif candidate.age_hours > max_hours:
             reasons.append(
                 _reason(
                     "candidate_stale",
                     f"Candidat âgé de {candidate.age_hours:g} h — fenêtre de fraîcheur {max_hours} h",
                 )
             )
-    if candidate.network_share_pct is not None and "max_network_share" in rules:
+    if "max_network_share" in rules:
         max_pct = float(_param(rules, "max_network_share", "max_pct", 10))
-        if candidate.network_share_pct > max_pct:
+        if candidate.network_share_pct is None:
+            reasons.append(
+                _reason(
+                    "network_share_missing",
+                    "Part réseau absente : la règle « part réseau max » est active — "
+                    "proposition refusée, donnée requise",
+                )
+            )
+        elif candidate.network_share_pct > max_pct:
             reasons.append(
                 _reason(
                     "network_share_too_high",
