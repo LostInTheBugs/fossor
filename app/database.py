@@ -646,7 +646,12 @@ def reset_engine():
 
 
 def _ensure_admin():
-    """Create the admin user if none exists and FOSSOR_ADMIN_PASSWORD is set."""
+    """Create the admin user if none exists (first start) from the environment.
+
+    La base fait foi ensuite : cet amorçage ne s'applique que si aucun admin
+    n'existe.  ``FOSSOR_ADMIN_PASSWORD_HASH`` est préféré au mot de passe en
+    clair quand il est défini.
+    """
     from app.models import User
     from app.auth import hash_password
 
@@ -654,11 +659,12 @@ def _ensure_admin():
     try:
         admin = db.query(User).filter(User.username == "admin").first()
         if admin is None:
+            env_hash = os.environ.get("FOSSOR_ADMIN_PASSWORD_HASH")
             pw = os.environ.get("FOSSOR_ADMIN_PASSWORD")
-            if pw:
+            if env_hash or pw:
                 admin = User(
                     username="admin",
-                    password_hash=hash_password(pw),
+                    password_hash=env_hash or hash_password(pw),
                     is_admin=True,
                 )
                 db.add(admin)

@@ -2,6 +2,11 @@
 
 ## 2026.11.020 (en cours)
 
+### Authentification — la base fait foi
+
+- **`FOSSOR_ADMIN_PASSWORD` / `FOSSOR_ADMIN_PASSWORD_HASH` n'amorcent que la base vide** : dans `app/auth.py` (`login`), la base est lue d'abord ; l'environnement ne crée l'admin qu'au premier démarrage s'il n'existe aucun admin. Un mot de passe changé dans l'interface reste donc le seul valable, même si l'ancienne variable est toujours définie dans le conteneur. `app/database.py` (`_ensure_admin`) accepte aussi `FOSSOR_ADMIN_PASSWORD_HASH` à l'initialisation.
+- **Tests** : `tests/test_auth_bootstrap_env.py` — env défini + mot de passe changé en base → nouveau accepté, ancien refusé ; base vide + env → admin créé ; hash d'environnement seul ; `_ensure_admin` n'écrase pas un admin existant.
+
 ### Veille — une session Hermes par tick
 
 - **En-tête `X-Hermes-Session-Id`** : `app/veille.py` envoie `fossor-veille-<tick_id>` à chaque tick. Sans en-tête, le gateway Hermes dérive l'id de session d'un hash (system prompt + 1er message user) ; le prompt de veille étant identique à chaque tick, tous les ticks s'empilaient dans une seule session (~120k tokens de contexte par appel). Le bouton « Tester » (`ai_client.py`) reste sans en-tête.

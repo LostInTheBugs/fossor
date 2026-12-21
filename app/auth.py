@@ -140,6 +140,39 @@ def hash_password(plain: str) -> str:
     return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
+def admin_password_hash() -> str:
+    """Hash du mot de passe admin : la base fait foi dès qu'un admin existe.
+
+    ``FOSSOR_ADMIN_PASSWORD_HASH`` et ``FOSSOR_ADMIN_PASSWORD`` ne servent qu'à
+    amorcer une base vide (premier démarrage) : l'admin est alors créé en base
+    avec ce mot de passe.  Ensuite, un mot de passe changé dans l'interface
+    reste le seul valable, même si la variable d'environnement est toujours
+    définie dans le conteneur.
+    """
+    from app.models import User
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        admin = db.query(User).filter(User.username == "admin").first()
+        if admin is not None:
+            return admin.password_hash
+        env_hash = os.environ.get("FOSSOR_ADMIN_PASSWORD_HASH")
+        pw_env = os.environ.get("FOSSOR_ADMIN_PASSWORD")
+        if not env_hash and not pw_env:
+            raise HTTPException(status_code=500, detail="Admin user not found in database")
+        admin = User(
+            username="admin",
+            password_hash=env_hash or hash_password(pw_env),
+            is_admin=True,
+        )
+        db.add(admin)
+        db.commit()
+        return admin.password_hash
+    finally:
+        db.close()
+
+
 @router.post("/login")
 def login(
     request: Request,
@@ -148,24 +181,7 @@ def login(
     password: str = Form(...),
     remember: str = Form(""),
 ):
-    admin_hash = os.environ.get("FOSSOR_ADMIN_PASSWORD_HASH")
-    if not admin_hash:
-        pw_env = os.environ.get("FOSSOR_ADMIN_PASSWORD")
-        if pw_env:
-            admin_hash = hash_password(pw_env)
-        else:
-            # No env var: read admin hash from database
-            from app.models import User
-            from app.database import SessionLocal
-            db = SessionLocal()
-            try:
-                admin = db.query(User).filter(User.username == "admin").first()
-                if admin is None:
-                    db.close()
-                    raise HTTPException(status_code=500, detail="Admin user not found in database")
-                admin_hash = admin.password_hash
-            finally:
-                db.close()
+    admin_hash = admin_password_hash()
     if username == "admin" and verify_password(password, admin_hash):
         from app import auth_settings
         from app.database import SessionLocal
