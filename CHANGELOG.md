@@ -1,17 +1,6 @@
 # Changelog
 
-## 2026.11.020 (en cours)
-
-### Campagnes — validation à la création, l'approbation et le lancement
-
-- **Contrôle central `app/campaigns.py` (`campaign_refusals`)** : refus explicite (`code`, `message`) pour une durée nulle ou négative / fin avant début / date invalide, une machine désactivée, un device désactivé ou absent, un device dont le rôle n'autorise pas le spec mining, un même device listé deux fois, un device déjà occupé par une campagne en cours (`approved`, `running`, `stopping`).
-- **Branchements** : `POST /api/campaigns` (400), `POST /api/campaigns/{id}/approve` et `/start` (409), et l'étape de lancement du planificateur (`app/campaign_runner.py`) qui marque la campagne `failed` avec les messages journalisés. `_clean_devices` refuse désormais les doublons au lieu de les ignorer silencieusement.
-- **Tests** : `tests/test_campaigns_validation_audit.py` — chaque cas de refus à la création, à l'approbation et au démarrage.
-
-### Propositions Hermes — données manquantes refusées
-
-- **Fenêtre de fraîcheur et part réseau max** (`app/rules.py`, `validate_proposal`) : quand la règle est active, une proposition dont le candidat omet `age_hours` ou `network_share_pct` est refusée avec les codes `candidate_age_missing` / `network_share_missing` (raison journalisée dans l'audit par la route `/api/hermes/proposals`). Une proposition incomplète ne peut donc plus contourner les deux règles : elle n'est ni approuvable ni lancée automatiquement. Règle désactivée : le champ reste facultatif.
-- **Tests** : `tests/test_propositions_donnees_manquantes.py` — champ absent / présent conforme / présent hors limite, règle active puis inactive, pour chacune des deux règles.
+## 2026.12.001 — 2026-12-22
 
 ### Exposition réseau — défaut sur la boucle locale (changement de comportement)
 
@@ -29,33 +18,34 @@
 - **En-tête `X-Hermes-Session-Id`** : `app/veille.py` envoie `fossor-veille-<tick_id>` à chaque tick. Sans en-tête, le gateway Hermes dérive l'id de session d'un hash (system prompt + 1er message user) ; le prompt de veille étant identique à chaque tick, tous les ticks s'empilaient dans une seule session (~120k tokens de contexte par appel). Le bouton « Tester » (`ai_client.py`) reste sans en-tête.
 - **Test** : `tests/test_veille_session.py` — deux ticks, deux en-têtes distincts préfixés `fossor-veille-` et portant l'id du tick, `extra_body` toujours fusionné ; transport `httpx.MockTransport`, aucun appel réseau.
 
-### Benchmark de puissance — fin
+### Propositions Hermes — données manquantes refusées
 
-- **Tâche de fond** : `POST /api/benchmark/{id}/execute` répond `202` + id, le run se déroule hors de la requête HTTP ; la page suit l'état par polling. `/api/version` reste sous la seconde pendant un benchmark lent.
-- **Script enveloppe root** `fossor-gpu-pl` : index et watts entiers, bornes `power.min_limit`/`power.max_limit` relues par le script, aucune option libre. Règle sudoers étroite `/usr/local/sbin/fossor-gpu-pl`, déposée par la préparation ; action « Mettre à jour la préparation » pour les machines déjà préparées.
-- **Réapplication après redémarrage** : à chaque collecte, un uptime de `machine_status` inférieur à celui de l'application rejoue la limite retenue et journalise `reapplied-after-reboot`.
-- **Fiche machine** : bouton « Benchmark » ouvrant l'écran de validation de la machine ; mention « proposition seulement » pour HiveOS.
+- **Fenêtre de fraîcheur et part réseau max** (`app/rules.py`, `validate_proposal`) : quand la règle est active, une proposition dont le candidat omet `age_hours` ou `network_share_pct` est refusée avec les codes `candidate_age_missing` / `network_share_missing` (raison journalisée dans l'audit par la route `/api/hermes/proposals`). Une proposition incomplète ne peut donc plus contourner les deux règles : elle n'est ni approuvable ni lancée automatiquement. Règle désactivée : le champ reste facultatif.
+- **Tests** : `tests/test_propositions_donnees_manquantes.py` — champ absent / présent conforme / présent hors limite, règle active puis inactive, pour chacune des deux règles.
 
-### Durcissement TLS des ASIC
+### Campagnes — validation à la création, l'approbation et le lancement
 
-- **Empreinte épinglée sur la connexion qui porte la requête** : le certificat observé est validé contre l'empreinte, puis un `SSLContext` (`cadata`, `CERT_REQUIRED`, `check_hostname=False`) ne fait confiance qu'à ce certificat. Un autre certificat fait échouer la poignée de main **avant** tout envoi d'identifiant ; le premier contact (TOFU) est inchangé.
-- **Tests** : certificat épinglé accepté, autre certificat refusé avec journal du faux serveur vide, TOFU conservé.
+- **Contrôle central `app/campaigns.py` (`campaign_refusals`)** : refus explicite (`code`, `message`) pour une durée nulle ou négative / fin avant début / date invalide, une machine désactivée, un device désactivé ou absent, un device dont le rôle n'autorise pas le spec mining, un même device listé deux fois, un device déjà occupé par une campagne en cours (`approved`, `running`, `stopping`).
+- **Branchements** : `POST /api/campaigns` (400), `POST /api/campaigns/{id}/approve` et `/start` (409), et l'étape de lancement du planificateur (`app/campaign_runner.py`) qui marque la campagne `failed` avec les messages journalisés. `_clean_devices` refuse désormais les doublons au lieu de les ignorer silencieusement.
+- **Tests** : `tests/test_campaigns_validation_audit.py` — chaque cas de refus à la création, à l'approbation et au démarrage.
 
-### Exposition réseau
+## 2026.11.050 — 2026-11-30
 
-- **`FOSSOR_BIND`** (défaut `0.0.0.0`) : `"${FOSSOR_BIND:-0.0.0.0}:${FOSSOR_PORT:-8008}:8008"`.
-- **`FOSSOR_COOKIE_SECURE`** (défaut `false`) : cookie de session `Secure` derrière un proxy HTTPS.
-- Documentation : ne pas exposer sur Internet sans HTTPS.
+### Mises à jour des mineurs
 
-### Updater
+- **Binaire cherché par son nom canonique** dans l'archive (SRBMiner : `SRBMiner-MULTI`) et installé sous le nom du profil, pour que la commande du profil reste valable.
 
-- **Option `docker-socket-proxy`** (`docker-compose.socket-proxy.yml`, désactivée par défaut) : l'updater ne monte plus le socket brut, le proxy n'ouvre que conteneurs, images, réseaux et volumes. Modèle de confiance et limite (auto-mise à jour du compagnon) documentés.
+## 2026.11.049 — 2026-11-30
 
-### Livraison et dettes
+### Mises à jour des mineurs
 
-- `README.md` à jour (version, arborescence réelle, installation, sécurité), `LICENSE` MIT (LostInTheBugs, 2026).
-- **e2e `#vmDestroy`** : la liste des VM était rendue deux fois par `loadSpec()` ; le second rendu remplaçait `#vmConfirm` après le `fill` du test. Un seul rendu désormais.
-- **Registre des wallets** : règle de consignation immédiate dans `~/mining-wallets/REGISTRE.md` (mode 600) ; inventaire créé sur le Ryzen.
+- **Veille des releases GitHub** (SRBMiner en premier) : les versions publiées sont relevées et un badge signale sur les profils celles qui sont disponibles.
+- **Préparation dans Fossor** : l'archive d'une version est téléchargée, le MD5 publié est obligatoire, le SHA256 est enregistré, le binaire est extrait et vérifié.
+- **Installation à côté de l'ancienne version**, une machine à la fois : la nouvelle version est posée dans son propre dossier, l'ancienne reste en place.
+- **Vérification pendant N minutes** : après démarrage, la machine est suivie ; en cas de baisse de performance ou de plantage, retour automatique à l'ancienne version.
+- **Déploiement progressif** sur le parc, machine après machine, sans arrêter les autres.
+- **HiveOS en proposition seulement** : rien n'est appliqué sur ces machines.
+- **Rien d'automatique par défaut** : la veille comme les mises à jour ne partent que sur action explicite.
 
 ## 2026.11.019 — 2026-11-21
 

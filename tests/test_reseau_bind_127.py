@@ -34,6 +34,6 @@ def test_readme_documente_le_defaut_et_l_exposition_lan():
 
 def test_changelog_signale_le_changement_de_comportement():
     text = (ROOT / "CHANGELOG.md").read_text()
-    head = text.split("## 2026.11.020", 1)[1]
+    head = text.split("\n## ", 2)[1]
     assert "changement de comportement" in head.lower()
     assert "FOSSOR_BIND" in head

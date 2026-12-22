@@ -52,7 +52,8 @@ def test_licence_mit_et_version_de_main():
     licence = (ROOT / "LICENSE").read_text()
     assert licence.startswith("MIT License")
     assert "Copyright (c) 2026 LostInTheBugs" in licence
-    assert (ROOT / "VERSION").read_text().strip() == "2026.11.020-dev"
+    version = (ROOT / "VERSION").read_text().strip()
+    assert version.split("-")[0] in (ROOT / "CHANGELOG.md").read_text()
 
 
 def test_readme_arborescence_et_securite():
