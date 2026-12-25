@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026.12.004 (en cours)
+## 2026.12.004 — 2026-12-26
 
 ### Grille d'évaluation des tokens
 
