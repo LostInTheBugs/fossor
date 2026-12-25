@@ -10,6 +10,8 @@ de lancement : une proposition attend l'approbation de Fred, et la règle
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid as uuid_lib
 from datetime import datetime, timezone
 from typing import Any
@@ -21,6 +23,7 @@ from app import analyses as A
 from app import campaign_runner as RUN
 from app import criteria as CRIT
 from app import miner_catalogue as MC
+from app import token_grid as GRID
 from app import rules as R
 from app import veille
 from app.database import get_db
@@ -38,6 +41,10 @@ from app.models import (
 )
 
 router = APIRouter(prefix="/api/hermes", tags=["hermes"])
+logger = logging.getLogger("fossor.hermes")
+
+#: L'analyse ne doit pas attendre longtemps une source de marché lente.
+REFERENCE_TIMEOUT_S = 25.0
 
 
 def _audit(db: Session, action: str, ref: str, result: str, output: str = "") -> None:
@@ -191,8 +198,25 @@ def context(db: Session = Depends(get_db), _actor: str = Depends(require_hermes_
     }
 
 
+async def _refresh_reference(db: Session, candidates: list[dict[str, Any]]) -> None:
+    """Rentabilité du minage actuel, relevée seulement si un candidat s'y compare.
+
+    Une panne de la source laisse l'opportunité « incertaine » ; l'analyse est
+    enregistrée dans tous les cas.
+    """
+    if not any(candidate.get("market") for candidate in candidates):
+        return
+    from app.routers.rentability import rentability_report
+
+    try:
+        await asyncio.wait_for(rentability_report(db, "hermes"), timeout=REFERENCE_TIMEOUT_S)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("référence de rentabilité indisponible : %s", exc)
+
+
 @router.post("/analyses")
-def post_analysis(
+async def post_analysis(
     payload: dict, db: Session = Depends(get_db), _actor: str = Depends(require_hermes_token)
 ):
     """Enregistre une analyse ; rejouer la même ne crée pas de doublon."""
@@ -204,6 +228,11 @@ def post_analysis(
     existing = db.query(Analysis).filter(Analysis.fingerprint == digest).first()
     if existing is not None:
         return {"created": False, "duplicate": True, "analysis": A.analysis_to_dict(existing)}
+    await _refresh_reference(db, entry["candidates"])
+    # Grille figée à la réception : ce que Fossor savait au moment de l'analyse.
+    grid_context = GRID.load_context(db)
+    for candidate in entry["candidates"]:
+        candidate["grid"] = GRID.evaluate(candidate, grid_context, entry["ts"])
     created = A.store_entries(db, [entry], source="hermes")
     row = db.query(Analysis).filter(Analysis.fingerprint == digest).first()
     if row is None:  # course improbable entre deux appels identiques
@@ -302,6 +331,15 @@ async def post_proposal(
         for device in devices
     )
     plan = R.plan_auto_launch(db, kind, simulated)
+    gaps = R.launch_evidence_gaps(db, data["analysis_id"], campaign.coin)
+    evidence = "preuves insuffisantes pour un lancement automatique : " + " ; ".join(gaps)
+    if gaps and plan["allowed"]:
+        plan = {
+            **plan, "allowed": False, "launch": False,
+            "reason": evidence,
+        }
+        RUN.log_event(db, campaign, "auto_launch_blocked", plan["reason"][:1000], actor="hermes")
+        db.commit()
     started = False
     reason = plan["reason"]
     if plan["launch"]:
@@ -345,6 +383,8 @@ async def post_proposal(
         facts = dict(payload.candidate.model_dump() if payload.candidate else {})
         facts.update(payload.boost.get("facts") or {})
         plan_boost = R.plan_boost(db, facts, simulated)
+        if gaps and plan_boost["launch"]:
+            plan_boost = {**plan_boost, "launch": False, "reason": evidence}
         if not plan_boost["allowed"]:
             boost_brief = {"created": False, "reason": plan_boost["reason"]}
         else:

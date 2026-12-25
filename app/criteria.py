@@ -204,6 +204,8 @@ def gpu_compatibility(db: Any, inventory: list[dict[str, Any]] | None = None) ->
 
 def criteria_block(db: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Critères servis à la veille, critère GPU résolu sur l'inventaire."""
+    from app import token_grid
+
     data = dict(params or {})
     inventory = gpu_inventory(db)
     summary = inventory_summary(inventory)
@@ -229,6 +231,7 @@ def criteria_block(db: Any, params: dict[str, Any] | None = None) -> dict[str, A
         "bonuses": list(data.get("bonuses") or DEFAULT_BONUSES),
         "pour": list(data.get("pour") or DEFAULT_POUR),
         "contre": list(data.get("contre") or DEFAULT_CONTRE),
+        "grid": token_grid.instructions(),
         "gpu_inventory": inventory,
         "gpu_inventory_summary": summary,
         "gpu_compatibility": gpu_compatibility(db, inventory),

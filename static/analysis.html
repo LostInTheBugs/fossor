@@ -82,6 +82,15 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
 .pastille.ko{background:#2a1616;color:var(--red);border-color:#6a2a2a}
 .pastille.na{background:#1a2029;color:var(--muted);border-color:var(--border)}
 .critnote{font-size:10.5px;color:var(--muted);margin-top:3px}
+/* Grille d'évaluation : une ligne par critère, avec sa preuve. */
+.evalgrid{border:1px solid var(--border);border-radius:10px;overflow:hidden;margin:8px 0}
+.evalrow{display:grid;grid-template-columns:120px 108px 1fr;gap:10px;padding:9px 11px;border-top:1px solid #232b37;font-size:12px;align-items:start}
+.evalrow:first-child{border-top:none}
+.evalrow .pastille{justify-self:start;margin-top:0}
+.evalrow .proof{overflow-wrap:anywhere;line-height:1.45}
+.evalrow .meta{color:var(--muted);font-size:11px;margin-top:3px}
+.evalrow .meta a{color:var(--accent)}
+.evalcount{display:block;color:var(--muted);font-size:10.5px;margin-top:4px}
 .critrow{border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:8px;background:#121820}
 .critrow .row{margin-top:4px}
 .aliaslist{margin-top:8px;font-size:11.5px}
@@ -100,6 +109,8 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
   header h1{font-size:21px}
 }
 @media(max-width:820px){
+  .evalrow{grid-template-columns:1fr auto}
+  .evalrow .proof{grid-column:1/-1}
   .toktab thead{display:none}
   .toktab,.toktab tbody{display:block}
   .toktab tr{display:block;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;padding:8px 10px;background:#0f141b}
@@ -658,12 +669,49 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
     gpu: "Compatible avec les GPU de Fred"
   };
 
-  var GPU_COMPAT_LABELS = { ok: "OK", warn: "incertain", ko: "refusé", na: "non applicable" };
+  var VERDICT_LABELS = { ok: "OK", warn: "incertain", ko: "refusé", na: "non applicable" };
 
   function criteriaLabel(key) {
     var found = (state.criteria || []).find(function (item) { return item.key === key; });
     if (found && found.label) { return found.label; }
     return DEFAULT_CRITERIA_LABELS[key] || key;
+  }
+
+  function sourceLinks(sources) {
+    return (sources || []).map(function (item) {
+      var host = item.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
+      return '<a href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer">' + esc(item.title || host) + "</a>" +
+        " (" + (item.title ? esc(host) + ", " : "") + (item.seen_at ? "consulté le " + esc(fmtShort(item.seen_at)) : "date inconnue") + ")";
+    }).join(" · ");
+  }
+
+  /* Grille à huit critères (app/token_grid.py) : verdict, justification, sources. */
+  function evaluationGrid(grid) {
+    var rows = grid.rows.map(function (row) {
+      var claim = row.claim;
+      var differs = claim && row.by !== "veille" && claim.verdict !== row.verdict;
+      return '<div class="evalrow" data-criterion="' + esc(row.key) + '"><b>' + esc(row.label) + "</b>" +
+        '<span class="pastille ' + esc(row.verdict) + '">' + esc(VERDICT_LABELS[row.verdict] || row.verdict) + "</span>" +
+        '<div class="proof">' + esc(row.note) +
+        (differs ? '<div class="meta">La veille disait « ' + esc(VERDICT_LABELS[claim.verdict] || claim.verdict) + " »" +
+          (claim.note ? " : " + esc(claim.note) : "") + "</div>" : "") +
+        '<div class="meta">' + (row.by === "veille" ? (claim ? "Évalué par la veille" : "") : (row.by === "fossor" ? "Vérifié par Fossor" : "Veille et Fossor")) +
+        (row.sources.length ? " · Sources : " + sourceLinks(row.sources) : "") + "</div></div></div>";
+    }).join("");
+    var extra = (grid.extra || []).length ? '<div class="sub">Autres critères de la veille</div>' + criteriaGrid(grid.extra) : "";
+    return '<div class="evalgrid">' + rows + "</div>" + extra;
+  }
+
+  function gridCount(grid) {
+    var parts = ["ok", "warn", "ko"].filter(function (key) { return grid.counts[key]; }).map(function (key) {
+      return grid.counts[key] + " " + VERDICT_LABELS[key];
+    });
+    return '<span class="evalcount">' + esc(parts.join(" · ")) + "</span>";
+  }
+
+  /* Évaluation passée : grille figée à la réception, sinon l'ancienne liste. */
+  function pastGrid(item) {
+    return item.grid ? evaluationGrid(item.grid) : criteriaGrid(item.criteria);
   }
 
   function criteriaGrid(items) {
@@ -692,7 +740,7 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
               '<div class="mono">' + esc(cand.algo || "") + (cand.age ? " · " + esc(cand.age) : "") + "</div>" +
               (links ? '<div class="mono">' + links + "</div>" : "") +
               (cand.reason ? '<div class="reasonbox"><b>Raison</b>' + esc(cand.reason) + "</div>" : "") +
-              criteriaGrid(cand.criteria) +
+              pastGrid(cand) +
               '<div class="cols"><div><b>Pour</b><ul>' + (cand.pour || []).map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") +
               '</ul></div><div><b>Contre</b><ul>' + (cand.contre || []).map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") +
               "</ul></div></div></div>";
@@ -758,7 +806,7 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
           (item.age ? ' <span class="mono">· âge ' + esc(item.age) + "</span>" : "") +
           '<div class="reasonbox"><b>Raison</b>' + esc(item.reason || "raison non renseignée") + "</div>" +
           (item.warnings || []).map(function (w) { return '<div class="warnbox">⚠ ' + esc(w) + "</div>"; }).join("") +
-          criteriaGrid(item.criteria) +
+          pastGrid(item) +
           '<div class="cols" style="margin-top:4px"><div><b>Pour</b>' + (previewList(item.pour, "pour") || '<div class="mono">—</div>') +
           '</div><div><b>Contre</b>' + (previewList(item.contre, "contre") || '<div class="mono">—</div>') + "</div></div></div>";
       }).join("");
@@ -769,7 +817,7 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
         '<div class="mono">' + esc(row.name || "") + "</div>" +
         (row.algo ? '<div class="mono algosm">' + esc(row.algo) + "</div>" : "") +
         (links ? '<div class="toklinks">' + links + "</div>" : "") + "</td>" +
-        '<td data-label="Dernier verdict"><span class="chip ' + cls + '">' + esc(row.verdict_label || row.verdict) + "</span>" + warning + "</td>" +
+        '<td data-label="Dernier verdict"><span class="chip ' + cls + '">' + esc(row.verdict_label || row.verdict) + "</span>" + warning + (row.grid ? gridCount(row.grid) : "") + "</td>" +
         '<td class="mono algo secondary" data-label="Algo">' + esc(row.algo || "—") + "</td>" +
         '<td data-label="Âge" class="secondary">' + esc(row.age || "—") + "</td>" +
         '<td class="mono date secondary" data-label="1re éval.">' + esc(fmtShort(row.first_ts)) + "</td>" +
@@ -835,12 +883,10 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
           (cat.template ? '<div class="sub">profil type : ' + esc(cat.template.software_name + " " + cat.template.algo + " (port " + cat.template.api_port + ")") + "</div>" : "") +
           "</div>";
       })() +
-      (row.gpu_compat ? '<div style="margin:8px 0"><b>Compatibilité GPU</b><div><span class="pastille ' +
-        esc(row.gpu_compat.verdict) + '">' + esc(GPU_COMPAT_LABELS[row.gpu_compat.verdict] || row.gpu_compat.verdict) +
-        '</span></div><div class="mono">' + esc(row.gpu_compat.note) + "</div></div>" : "") +
       (links ? '<div style="margin:8px 0"><b>Liens</b><div class="mono">' + links + "</div></div>" : "") +
       (aliases ? '<div style="margin:8px 0"><b>Alias</b><div class="mono">' + aliases + "</div></div>" : "") +
-      "<h3 style=\"margin-top:12px\">Grille de la dernière évaluation</h3>" + criteriaGrid(latest.criteria) +
+      '<h3 style="margin-top:12px">Grille d\'évaluation</h3>' +
+      '<div class="sub">Recalculée maintenant, avec tes règles, ton matériel et l\'âge des sources.</div>' + evaluationGrid(row.grid) +
       '<div class="cols" style="margin-top:8px"><div><b>Pour</b>' + detailList(latest.pour) + "</div><div><b>Contre</b>" + detailList(latest.contre) + "</div></div>" +
       '<h3 style="margin-top:14px">Historique complet (' + (row.history || []).length + ")</h3>" +
       (row.history || []).map(function (item) {
@@ -849,7 +895,7 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
           '<span class="mono">' + esc(fmtDate(item.ts)) + " · " + esc(item.run || "veille") + "</span></div>" +
           '<div class="reasonbox"><b>Raison</b>' + esc(item.reason || "raison non renseignée") + "</div>" +
           (item.warnings || []).map(function (w) { return '<div class="warnbox">⚠ ' + esc(w) + "</div>"; }).join("") +
-          criteriaGrid(item.criteria) +
+          pastGrid(item) +
           '<div class="cols" style="margin-top:4px"><div><b>Pour</b>' + detailList(item.pour) + "</div><div><b>Contre</b>" + detailList(item.contre) + "</div></div>" +
           (item.detail ? '<div class="mono" style="margin-top:6px">' + esc(item.detail) + "</div>" : "") + "</div>";
       }).join("");

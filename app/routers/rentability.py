@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app import pilotage
-from app import energy, rentability, scenarios
+from app import energy, rentability, scenarios, token_grid
 from app.ai_config import get_setting, set_setting
 from app.database import get_db
 from app.dependencies import require_login
@@ -266,6 +266,8 @@ async def rentability_report(db: Session = Depends(get_db), _user=Depends(requir
         entry["proposal"] = rentability.proposal(entry["rows"]) if entry["rows"] else None
         devices_out.append(entry)
 
+    if not coins_error:
+        token_grid.remember_reference(db, devices_out)
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         "btc_eur": btc_eur,

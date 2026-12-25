@@ -96,6 +96,13 @@ tr:last-child td{border-bottom:none}
   </div>
 
   <div class="card">
+    <h2>Grille d'évaluation</h2>
+    <p>La fiche d'un token affiche huit critères : fraîcheur, utilité, équipe, compatibilité, rentabilité, risque, opportunité et confiance. Chacun est <b>OK</b>, <b>incertain</b>, <b>refusé</b> ou <b>non applicable</b>, avec sa justification et ses sources.</p>
+    <p style="margin-top:8px">Hermes apporte les faits et leurs sources. Fossor recalcule la fraîcheur, la compatibilité, la rentabilité, l'opportunité et la confiance. Un « OK » annoncé sans source devient « incertain ». Fossor contrôle la présence et la date des sources ; il ne vérifie pas leur contenu.</p>
+    <p style="margin-top:8px">La règle <span class="mono">launch_evidence</span> (désactivée par défaut) bloque le lancement automatique tant que les critères choisis ne sont pas prouvés : la proposition attend alors l'approbation de Fred.</p>
+  </div>
+
+  <div class="card">
     <h2><span class="num">f.</span> Décision de bascule</h2>
     <p>S'y ajoute une condition : (a) moins de 72 h, (b) minable avec un miner fiable, (c) aucun red flag critique, (d) au moins un signal positif. En cas de doute, pas de bascule. Fossor refuse en plus une proposition hors fenêtre de fraîcheur, sur un device non autorisé, occupé, ou dont la durée dépasse la règle de durée.</p>
     <ul>
