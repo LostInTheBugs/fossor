@@ -658,6 +658,8 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
     gpu: "Compatible avec les GPU de Fred"
   };
 
+  var GPU_COMPAT_LABELS = { ok: "OK", warn: "incertain", ko: "refusé", na: "non applicable" };
+
   function criteriaLabel(key) {
     var found = (state.criteria || []).find(function (item) { return item.key === key; });
     if (found && found.label) { return found.label; }
@@ -833,6 +835,9 @@ label{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bot
           (cat.template ? '<div class="sub">profil type : ' + esc(cat.template.software_name + " " + cat.template.algo + " (port " + cat.template.api_port + ")") + "</div>" : "") +
           "</div>";
       })() +
+      (row.gpu_compat ? '<div style="margin:8px 0"><b>Compatibilité GPU</b><div><span class="pastille ' +
+        esc(row.gpu_compat.verdict) + '">' + esc(GPU_COMPAT_LABELS[row.gpu_compat.verdict] || row.gpu_compat.verdict) +
+        '</span></div><div class="mono">' + esc(row.gpu_compat.note) + "</div></div>" : "") +
       (links ? '<div style="margin:8px 0"><b>Liens</b><div class="mono">' + links + "</div></div>" : "") +
       (aliases ? '<div style="margin:8px 0"><b>Alias</b><div class="mono">' + aliases + "</div></div>" : "") +
       "<h3 style=\"margin-top:12px\">Grille de la dernière évaluation</h3>" + criteriaGrid(latest.criteria) +

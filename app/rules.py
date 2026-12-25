@@ -465,6 +465,9 @@ class ProposalCandidate(BaseModel):
     age_hours: float | None = Field(None, ge=0, le=100000)
     network_share_pct: float | None = Field(None, ge=0, le=100)
     kind: Literal["cpu", "gpu", "both"] | None = None
+    vram_min_mb: int | None = Field(
+        None, gt=0, le=1_000_000, description="VRAM minimale annoncée par le projet (Mo)"
+    )
 
 
 class ProposalIn(BaseModel):
@@ -567,8 +570,57 @@ def free_capacity(db: Session) -> dict[str, Any]:
         "counts_blocked": blocked,
     }
 
+
+
+def _proposal_algo(db: Session, data: ProposalIn, coin: str, profile: MinerProfile | None) -> str:
+    """Algo miné : ligne de commande du profil, sinon analyse liée, sinon catalogue."""
+    from app import gpu_compat as GC
+    from app.models import Analysis
+
+    found = [GC.algo_of_cmdline(profile.cmdline) if profile is not None else ""]
+    analysis = db.get(Analysis, data.analysis_id) if data.analysis_id is not None else None
+    for candidate in (analysis.candidates or []) if analysis is not None else []:
+        if str(candidate.get("ticker") or "").strip().upper() == coin:
+            found.append(str(candidate.get("algo") or ""))
+    row = db.query(Coin).filter(Coin.ticker == coin).first()
+    found.append(row.algo or "" if row is not None else "")
+    known = [algo for algo in found if GC.resolve(algo)[0] in ("cpu", "gpu")]
+    return next(iter(known), next((algo for algo in found if algo), ""))
+
+
+def _gpu_memory_check(
+    db: Session, data: ProposalIn, coin: str, profile: MinerProfile | None, devices: list[Device]
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Refus des cartes sous le minimum mémoire ; avertissement quand on ne peut pas trancher."""
+    from app import gpu_compat as GC
+
+    gpus = [device for device in devices if device.kind == "gpu"]
+    if not gpus:
+        return [], []
+    algo = _proposal_algo(db, data, coin, profile)
+    kind, requirement = GC.resolve(algo)
+    if kind == "cpu":
+        return [], []
+    if requirement is None:
+        return [], [f"Compatibilité GPU non vérifiée : algorithme « {algo or 'non renseigné'} » inconnu"]
+    need = GC.need_for(requirement, coin, data.candidate.vram_min_mb)
+    reasons: list[dict[str, str]] = []
+    warnings: list[str] = []
+    for device in gpus:
+        verdict = GC.card_verdict(device.vram_mb, need)
+        if verdict == "ok":
+            continue
+        vram = f"{device.vram_mb} Mo" if device.vram_mb else "VRAM inconnue"
+        text = f"Device {_device_label(device)} ({vram}), {requirement.family} : {need.text}"
+        if verdict == "ko":
+            reasons.append(_reason("gpu_memory_insufficient", f"Mémoire insuffisante — {text}"))
+        else:
+            warnings.append(f"Compatibilité GPU à confirmer — {text}")
+    return reasons, warnings
+
+
 def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
-    """Confronte une proposition aux règles actives ; renvoie ``{ok, reasons}``."""
+    """Confronte une proposition aux règles actives ; renvoie ``{ok, reasons, warnings}``."""
     rules = enabled_rules(db)
     reasons: list[dict[str, str]] = []
 
@@ -615,6 +667,9 @@ def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
             reasons.append(
                 _reason("device_busy", f"Device {_device_label(device)} déjà engagé dans une campagne")
             )
+
+    refused, warnings = _gpu_memory_check(db, data, coin, profile, devices)
+    reasons.extend(refused)
 
     kinds = {device.kind for device in devices}
     if "cpu" in kinds:
@@ -738,7 +793,7 @@ def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
     payload["coin"] = coin
     payload["start_at"] = start_at
     payload["end_at"] = end_at
-    return {"ok": not reasons, "reasons": reasons, "payload": payload}
+    return {"ok": not reasons, "reasons": reasons, "warnings": warnings, "payload": payload}
 
 
 def is_active(campaign: Campaign) -> bool:

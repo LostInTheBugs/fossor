@@ -202,6 +202,10 @@ def normalize_candidate(raw: Any, strict: bool = False) -> dict[str, Any]:
     age = raw.get("age")
     if age not in (None, ""):
         candidate["age"] = _text(age, 80)
+    # VRAM minimale annoncée par le projet (Mo) : gardée seulement si elle est lisible.
+    vram = raw.get("vram_min_mb")
+    if isinstance(vram, (int, float)) and not isinstance(vram, bool) and 0 < vram <= 1_000_000:
+        candidate["vram_min_mb"] = int(vram)
     # 6.4 : identification catalogue + contradiction « standard » / « aucun profil ».
     if candidate.get("algo"):
         candidate["catalogue"] = MC.review_candidate(candidate)
@@ -659,6 +663,7 @@ def token_rows(
                     "detail": "",
                     "warnings": [],
                     "catalogue": None,
+                    "vram_min_mb": None,
                     "aliases": [],
                     "pour": [],
                     "contre": [],
@@ -717,6 +722,7 @@ def token_rows(
                 row["ticker"] = ticker or row["ticker"]
                 row["name"] = name or row["name"]
                 row["algo"] = _text(candidate.get("algo"), 200) or row["algo"]
+                row["vram_min_mb"] = candidate.get("vram_min_mb") or row["vram_min_mb"]
     for row in rows.values():
         row["history"].reverse()
         row["aliases"] = [

@@ -2,6 +2,17 @@
 
 ## 2026.12.003 (en cours)
 
+### Compatibilité GPU par algorithme
+
+- **Fin du seuil unique de 4 Go** (`app/gpu_compat.py`, `app/criteria.py`) : le critère GPU compare la mémoire de chaque carte au besoin de l'algorithme. Trois réponses par carte : compatible, à confirmer, mémoire insuffisante. Chaque besoin porte sa source ; sans source fiable, le verdict reste « à confirmer ».
+- **DAG croissants** : pour ETC, ETHW, RVN, ERG et CFX, la taille du jour est estimée à partir d'un relevé daté. Pour un token neuf, le besoin est une fourchette, de la taille au lancement à celle de la chaîne de référence.
+- **Propositions Hermes** (`app/rules.py`) : une carte sous le minimum est refusée (`gpu_memory_insufficient`). Un cas incertain passe avec un avertissement (`warnings` dans la réponse et dans l'événement de campagne). L'algorithme vient de la commande du profil, sinon de l'analyse liée, sinon du catalogue.
+- **`vram_min_mb`** : champ facultatif (candidat d'une analyse, `candidate` d'une proposition) pour transmettre la VRAM annoncée par le projet.
+- **Contexte Hermes** : `criteria.gpu_compatibility` donne le verdict du parc pour chaque famille d'algorithmes.
+- **Page Analyse** : la fiche d'un token affiche sa compatibilité avec les GPU actuels, et signale un token « retenu » qu'aucune carte ne peut miner.
+- **Corrigé** : `cryptonight_gpu` (`cn/gpu`) était classé comme algorithme CPU. Une puce intégrée ou une carte exclue du minage ne rend plus un token compatible.
+- **Tests** : `tests/test_gpu_compat.py`.
+
 ### Tests automatiques avant release
 
 - **Nouveau workflow `tests.yml`** : la suite pytest tourne sur GitHub à chaque pull request et à chaque push sur `main`, sous Python 3.12 comme dans l'image. Les fichiers de tests sont répartis entre quatre machines pour raccourcir l'attente.
