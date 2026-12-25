@@ -107,7 +107,7 @@ def proposal_body(device, profile, **overrides):
 
 # ── Schémas et règles par défaut ──────────────────────────────────────
 def test_default_rules_match_spec_table():
-    assert len(R.RULE_SPECS) == 14
+    assert len(R.RULE_SPECS) == 15
     assert {spec["id"] for spec in R.RULE_SPECS} == {
         "freshness",
         "exclude_asic_only",
@@ -115,6 +115,7 @@ def test_default_rules_match_spec_table():
         "criteria",
         "auto_launch",
         "boost_launch",
+        "launch_evidence",
         "gpu_duration",
         "cpu_duration",
         "parallel_cpu_gpu",
@@ -159,9 +160,9 @@ def test_invalid_params_rejected_with_field_name():
 def test_seed_rules_is_idempotent():
     db = SessionLocal()
     try:
-        assert db.query(Rule).count() == 14
+        assert db.query(Rule).count() == 15
         assert R.seed_rules(db) == 0
-        assert db.query(Rule).count() == 14
+        assert db.query(Rule).count() == 15
     finally:
         db.close()
 

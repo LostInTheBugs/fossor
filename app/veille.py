@@ -113,6 +113,8 @@ def build_prompt(fossor_url: str) -> str:
         "candidat (détail « rien de nouveau », reason sur chaque candidat). "
         "Contrôle le code HTTP : un 2xx vaut analyse déposée, sinon dis-le "
         "explicitement ; n'affirme jamais un dépôt sans 2xx.\n"
+        "Remplis la grille décrite dans criteria.grid du contexte : une source datée "
+        "par critère, launched_at, market et risk. Aucune valeur devinée.\n"
         f"4. POST {base}/api/hermes/proposals seulement si un candidat est "
         "retenu et minable.\n"
         "Aucune commande SSH vers une machine de Fred, aucun lancement. "

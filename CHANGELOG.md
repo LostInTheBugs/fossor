@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026.12.004 (en cours)
+
+### Grille d'évaluation des tokens
+
+- **Huit critères par token** (`app/token_grid.py`) : fraîcheur, utilité, équipe, compatibilité, rentabilité, risque, opportunité, confiance. Chacun est OK, incertain, refusé ou non applicable, avec sa justification et ses sources datées.
+- **Vérification par Fossor** : la fraîcheur vient de la date de lancement, la compatibilité de l'inventaire et du catalogue des mineurs, la rentabilité des trois scénarios, l'opportunité du net du token actuel, la confiance du nombre, de la diversité et de la date des sources. Un « OK » annoncé sans source devient « incertain ».
+- **Preuves conservées** : la grille est figée dans l'analyse à sa réception. La fiche du token affiche en plus une grille recalculée à l'ouverture.
+- **Nouveaux champs facultatifs d'un candidat** : `launched_at`, `market`, `risk` et `criteria[].sources`. Leur format est servi à Hermes dans `criteria.grid` du contexte. Les analyses sans ces champs restent acceptées.
+- **Propositions** : une proposition est refusée (`candidate_stale`) si la date de lancement de l'analyse liée sort de la fenêtre, même quand l'âge annoncé est correct. Un écart d'âge ou un critère refusé donne un avertissement.
+- **Nouvelle règle « Preuves avant lancement auto »** (`launch_evidence`), désactivée par défaut : sans preuve sur les critères cochés, la proposition attend l'approbation de Fred au lieu d'être lancée.
+- **Limite** : Fossor contrôle qu'une source existe et qu'elle est récente ; il ne lit pas la page.
+- **Tests** : `tests/test_token_grid.py`.
+
 ## 2026.12.003 — 2026-12-25
 
 ### Rentabilité en trois scénarios

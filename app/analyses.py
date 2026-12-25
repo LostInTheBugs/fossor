@@ -13,6 +13,7 @@ ordre.
 from __future__ import annotations
 
 from app import miner_catalogue as MC
+from app import token_grid as GRID
 
 import hashlib
 import ipaddress
@@ -206,6 +207,8 @@ def normalize_candidate(raw: Any, strict: bool = False) -> dict[str, Any]:
     vram = raw.get("vram_min_mb")
     if isinstance(vram, (int, float)) and not isinstance(vram, bool) and 0 < vram <= 1_000_000:
         candidate["vram_min_mb"] = int(vram)
+    # Date de lancement, marché, risque : faits que la grille recalcule.
+    candidate.update(GRID.normalize_facts(raw))
     # 6.4 : identification catalogue + contradiction « standard » / « aucun profil ».
     if candidate.get("algo"):
         candidate["catalogue"] = MC.review_candidate(candidate)
@@ -238,7 +241,11 @@ def fingerprint(payload: dict[str, Any]) -> str:
         "action": payload.get("action", "rien"),
         "detail": payload.get("detail", ""),
         "delivered": bool(payload.get("delivered", False)),
-        "candidates": payload.get("candidates", []),
+        # La grille figée à la réception dépend de l'heure et du parc : hors empreinte.
+        "candidates": [
+            {key: value for key, value in item.items() if key != "grid"}
+            for item in payload.get("candidates", [])
+        ],
     }
     blob = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -415,11 +422,11 @@ def verdict_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-") or "rejete"
 
 
-def normalize_criteria(value: Any) -> list[dict[str, str]]:
-    """``[{key, verdict: ok|warn|ko|na, note}]`` — ordre conservé."""
+def normalize_criteria(value: Any) -> list[dict[str, Any]]:
+    """``[{key, verdict: ok|warn|ko|na, note, sources?}]`` — ordre conservé."""
     if not isinstance(value, list):
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for item in value:
         if not isinstance(item, dict):
             continue
@@ -429,7 +436,12 @@ def normalize_criteria(value: Any) -> list[dict[str, str]]:
         verdict = _strip_accents(_text(item.get("verdict"), 20).lower())
         if verdict not in CRITERION_VERDICTS:
             verdict = "na"
-        out.append({"key": key, "verdict": verdict, "note": _text(item.get("note"), 500)})
+        entry = {"key": key, "verdict": verdict, "note": _text(item.get("note"), 500)}
+        # Clé absente sans source : l'empreinte des analyses déjà importées ne bouge pas.
+        sources = GRID.normalize_sources(item.get("sources"))
+        if sources:
+            entry["sources"] = sources
+        out.append(entry)
     return out
 
 
@@ -474,7 +486,7 @@ def coherence_warnings(
     verdict: str,
     contre: list[str],
     reason: str,
-    criteria: list[dict[str, str]],
+    criteria: list[dict[str, Any]],
     previous: dict[str, Any] | None = None,
     text: str = "",
 ) -> list[str]:
@@ -622,6 +634,27 @@ def token_groups(
     return uf
 
 
+def _latest_facts(
+    row: dict[str, Any], candidate: dict[str, Any], criteria: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Faits de la dernière évaluation ; une date de lancement connue reste acquise."""
+    facts = {
+        "ticker": row["ticker"],
+        "algo": row["algo"],
+        "links": row["links"],
+        "vram_min_mb": row["vram_min_mb"],
+        "criteria": criteria,
+        **{key: candidate[key] for key in ("launched_at", "market", "risk") if candidate.get(key)},
+    }
+    known = row["facts"]
+    if known.get("launched_at") and not facts.get("launched_at"):
+        facts["launched_at"] = known["launched_at"]
+        proof = [item for item in known["criteria"] if item["key"] in GRID.FRESHNESS_KEYS and item.get("sources")]
+        if not any(item["key"] in GRID.FRESHNESS_KEYS and item.get("sources") for item in criteria):
+            facts["criteria"] = [*criteria, *proof]
+    return facts
+
+
 def token_rows(
     analyses: list[dict[str, Any]], aliases: list[dict[str, str]] | None = None
 ) -> list[dict[str, Any]]:
@@ -664,6 +697,7 @@ def token_rows(
                     "warnings": [],
                     "catalogue": None,
                     "vram_min_mb": None,
+                    "facts": {},
                     "aliases": [],
                     "pour": [],
                     "contre": [],
@@ -696,6 +730,7 @@ def token_rows(
                 "pour": _string_list(candidate.get("pour")),
                 "contre": contre,
                 "criteria": criteria,
+                "grid": candidate.get("grid"),
                 "warnings": warnings,
                 "catalogue": review,
             }
@@ -723,6 +758,7 @@ def token_rows(
                 row["name"] = name or row["name"]
                 row["algo"] = _text(candidate.get("algo"), 200) or row["algo"]
                 row["vram_min_mb"] = candidate.get("vram_min_mb") or row["vram_min_mb"]
+                row["facts"] = _latest_facts(row, candidate, criteria)
     for row in rows.values():
         row["history"].reverse()
         row["aliases"] = [

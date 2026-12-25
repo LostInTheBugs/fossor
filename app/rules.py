@@ -72,6 +72,18 @@ class AutoLaunchParams(BaseModel):
     cpu: bool = Field(True, description="Lancer une campagne CPU dès qu'un token est retenu")
 
 
+class LaunchEvidenceParams(BaseModel):
+    """Critères de la grille à prouver avant un lancement sans approbation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fraicheur: bool = Field(True, description="Exiger une date de lancement sourcée, dans la fenêtre")
+    compatibilite: bool = Field(True, description="Exiger un matériel et un mineur compatibles")
+    risque: bool = Field(True, description="Exiger un risque évalué, sourcé et sans alerte")
+    rentabilite: bool = Field(False, description="Exiger un bénéfice même dans le scénario pessimiste")
+    confiance: bool = Field(False, description="Exiger des sources nombreuses, variées et récentes")
+
+
 class BoostLaunchParams(BaseModel):
     """Règle « Boost au lancement » (§10.3) — désactivée par défaut."""
 
@@ -224,6 +236,15 @@ RULE_SPECS: tuple[dict[str, Any], ...] = (
         "scope": "launch",
         "enabled": False,
         "model": AutoLaunchParams,
+    },
+    {
+        "id": "launch_evidence",
+        "name": "Preuves avant lancement auto",
+        "description": "Désactivée par défaut. Active : une proposition dont la grille ne prouve pas "
+        "les critères cochés n'est pas lancée automatiquement, elle attend l'approbation de Fred.",
+        "scope": "launch",
+        "enabled": False,
+        "model": LaunchEvidenceParams,
     },
     {
         "id": "gpu_duration",
@@ -619,6 +640,69 @@ def _gpu_memory_check(
     return reasons, warnings
 
 
+def linked_candidate(db: Session, analysis_id: int | None, coin: str) -> dict[str, Any] | None:
+    """Évaluation du token dans l'analyse que la proposition cite."""
+    from app.models import Analysis
+
+    analysis = db.get(Analysis, analysis_id) if analysis_id is not None else None
+    for candidate in (analysis.candidates or []) if analysis is not None else []:
+        if str(candidate.get("ticker") or "").strip().upper() == coin.strip().upper():
+            return candidate
+    return None
+
+
+def launch_evidence_gaps(db: Session, analysis_id: int | None, coin: str) -> list[str]:
+    """Preuves manquantes pour lancer sans approbation ; vide si la règle est désactivée."""
+    from app import token_grid
+    from app.models import Analysis
+
+    rule = db.get(Rule, "launch_evidence")
+    if rule is None or not rule.enabled:
+        return []
+    candidate = linked_candidate(db, analysis_id, coin)
+    analysis = db.get(Analysis, analysis_id) if analysis_id is not None else None
+    if candidate is None or analysis is None:
+        return [f"aucune évaluation de {coin} liée à la proposition"]
+    grid = token_grid.evaluate(candidate, token_grid.load_context(db), analysis.ts)
+    return token_grid.unproven(grid, [key for key, wanted in (rule.params or {}).items() if wanted])
+
+
+def _grid_check(
+    db: Session, data: ProposalIn, coin: str, rules: dict[str, Rule]
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Confronte la proposition aux faits de l'analyse liée, pas à ses seules déclarations."""
+    from app import token_grid
+    from app.models import Analysis
+
+    candidate = linked_candidate(db, data.analysis_id, coin)
+    if candidate is None:
+        return [], []
+    reasons: list[dict[str, str]] = []
+    warnings: list[str] = []
+    ctx = token_grid.load_context(db)
+    age = token_grid.age_hours(candidate.get("launched_at"), ctx.now)
+    if age is not None:
+        max_hours = int(_param(rules, "freshness", "max_hours", 72))
+        declared = data.candidate.age_hours
+        if "freshness" in rules and age > max_hours and (declared is None or declared <= max_hours):
+            reasons.append(
+                _reason(
+                    "candidate_stale",
+                    f"Réseau lancé il y a {age:.0f} h d'après l'analyse liée — fenêtre de fraîcheur {max_hours} h",
+                )
+            )
+        elif age < 0:
+            warnings.append(f"Réseau pas encore lancé d'après l'analyse liée (dans {-age:.0f} h)")
+        elif declared is not None and abs(age - declared) > max(6.0, age * 0.25):
+            warnings.append(f"Âge annoncé {declared:g} h, mais {age:.0f} h d'après l'analyse liée")
+    analysis = db.get(Analysis, data.analysis_id)
+    grid = token_grid.evaluate(candidate, ctx, analysis.ts if analysis is not None else None)
+    warnings += [
+        f"Grille : {row['label']} refusé — {row['note']}" for row in grid["rows"] if row["verdict"] == "ko"
+    ]
+    return reasons, warnings
+
+
 def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
     """Confronte une proposition aux règles actives ; renvoie ``{ok, reasons, warnings}``."""
     rules = enabled_rules(db)
@@ -737,6 +821,10 @@ def validate_proposal(db: Session, data: ProposalIn) -> dict[str, Any]:
                     f"Part réseau {candidate.network_share_pct:g} % > maximum {max_pct:g} %",
                 )
             )
+
+    refused, grid_warnings = _grid_check(db, data, coin, rules)
+    reasons.extend(refused)
+    warnings.extend(grid_warnings)
 
     start_at = end_at = None
     try:

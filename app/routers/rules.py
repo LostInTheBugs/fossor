@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app import analyses as A
 from app import criteria as CRIT
 from app import rules as R
+from app import token_grid as GRID
 from app.database import get_db
 from app.dependencies import require_login
 from app.models import Analysis, AuditLog, Rule, RuleChange, TokenAlias
@@ -170,7 +171,8 @@ def token_table(
     selected = [item.strip() for item in verdicts.split(",") if item.strip()]
     filtered = A.filter_token_rows(tokens, selected, q)
     # Calculé à l'affichage : le verdict suit l'inventaire actuel, pas celui de l'analyse.
-    inventory = CRIT.gpu_inventory(db)
+    context = GRID.load_context(db)
+    inventory = context.inventory
     for row in filtered:
         compat = CRIT.gpu_criterion(
             db, row["algo"], row["ticker"], row["vram_min_mb"], inventory=inventory
@@ -178,6 +180,12 @@ def token_table(
         row["gpu_compat"] = compat
         if row["verdict"] == "retenu" and compat["verdict"] == "ko":
             row["warnings"] = [*row["warnings"], f"token retenu sans GPU compatible : {compat['note']}."]
+        row["grid"] = GRID.evaluate(row.pop("facts"), context, row["last_ts"])
+        refused = GRID.refused(row["grid"])
+        if row["verdict"] == "retenu" and refused:
+            row["warnings"] = [
+                *row["warnings"], f"verdict « retenu », mais la grille refuse : {', '.join(refused)}."
+            ]
     return {
         "tokens": filtered,
         "total": len(tokens),
