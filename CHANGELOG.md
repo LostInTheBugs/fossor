@@ -12,6 +12,7 @@
 - **Contexte Hermes** (`app/routers/hermes.py`) : `auto_launch` décrit l'état réel (GPU/CPU actifs, lancement sans validation humaine sur machines armées) au lieu de « aucun lancement automatique dans cette étape ».
 - **Page Profils** (`static/profiles.html`) : la section binaires / installations / mises à jour plantait (`.json()` appelé sur une réponse déjà décodée par `api()`). Corrigé, et tous les champs venant de l'API sont échappés.
 - **Page Machines** (`static/machines.html`) : nom, hôte, utilisateur SSH, OS et sudo échappés ; la suppression relit le nom au lieu de l'injecter dans `onclick`.
+- **Dépendances** : `sqlalchemy>=2.0,<2.1` (`requirements.txt`, `pyproject.toml`). SQLAlchemy 2.1, non bloqué jusque-là, fait échouer des centaines de tests (création de l'admin en double, base introuvable) ; une image construite sans borne l'aurait embarqué.
 - **Tests** : `tests/test_audit_suite_122026.py` (21 cas) ; `tests/test_finitions_018.py` arme explicitement la machine pour tester la reprise réelle.
 
 ## 2026.12.001 — 2026-12-22
