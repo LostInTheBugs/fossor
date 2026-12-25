@@ -16,6 +16,10 @@ Le revenu d'un device se calcule sans dépendre d'une unité d'affichage :
     coût_€     = watts / 1000 × 24 × tarif_€/kWh          (§4.15)
     net_€      = revenu − coût
 
+Ce net est théorique : ni frais, ni variation du marché. Avec un ``Context``,
+``rank_rows`` classe sur le scénario central de :mod:`app.scenarios`, qui en
+tient compte, et ajoute les scénarios pessimiste et optimiste.
+
 Aucune donnée réelle de l'installation ne sort : seuls des noms de modèles
 publics sont envoyés à WhatToMine.
 """
@@ -27,6 +31,8 @@ import json
 import re
 import time
 from typing import Any, Awaitable, Callable
+
+from app import scenarios
 
 WHATTOMINE_COINS_URL = "https://whattomine.com/coins.json"
 WHATTOMINE_GPUS_URL = "https://whattomine.com/gpus"
@@ -141,6 +147,9 @@ def parse_coins(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "block_reward": _float(data.get("block_reward24") or data.get("block_reward")),
                 "nethash_hs": _float(data.get("nethash")),
                 "btc_per_coin": _float(data.get("exchange_rate24") or data.get("exchange_rate")),
+                "btc_per_coin_now": _float(data.get("exchange_rate")),
+                "difficulty": _float(data.get("difficulty")),
+                "difficulty24": _float(data.get("difficulty24")),
                 "revenue_btc_day": _float(data.get("btc_revenue")),
                 "timestamp": data.get("timestamp"),
             }
@@ -192,8 +201,13 @@ def rank_rows(
     tariff: float | None,
     current_coin: str = "",
     power_override: float | None = None,
+    context: scenarios.Context | None = None,
 ) -> list[dict[str, Any]]:
-    """Classe des lignes (coin + hashrate) par net/jour décroissant."""
+    """Classe des lignes (coin + hashrate) par net/jour décroissant.
+
+    Avec ``context``, revenu, coût et net sont ceux du scénario central ; le
+    revenu sans frais reste lisible dans ``gross_revenue_eur_day``.
+    """
     by_id = {coin.get("id"): coin for coin in coins if coin.get("id") is not None}
     by_tag = {coin.get("tag"): coin for coin in coins if coin.get("tag")}
     out: list[dict[str, Any]] = []
@@ -207,7 +221,14 @@ def rank_rows(
         btc_day = None
         if per_day is not None and coin.get("btc_per_coin"):
             btc_day = per_day * float(coin["btc_per_coin"])
-        money = net_day(btc_day, btc_eur, power, tariff)
+        money: dict[str, Any] = net_day(btc_day, btc_eur, power, tariff)
+        if context is not None:
+            estimate = scenarios.evaluate(coin, per_day, btc_eur, power, context)
+            money = {
+                "gross_revenue_eur_day": money["revenue_eur_day"],
+                **estimate["scenarios"]["central"],
+                **estimate,
+            }
         out.append(
             {
                 "coin": coin.get("name"),
@@ -223,8 +244,14 @@ def rank_rows(
             }
         )
     out.sort(key=lambda item: (item["net_eur_day"] is None, -(item["net_eur_day"] or 0.0)))
+    reference = next((item["net_eur_day"] for item in out if item["current"]), None)
     for index, item in enumerate(out, start=1):
         item["rank"] = index
+        # Coût d'opportunité : ce que rapporterait le changement de token.
+        net = item["net_eur_day"]
+        item["gain_vs_current_eur_day"] = (
+            None if net is None or reference is None or item["current"] else round(net - reference, 4)
+        )
     return out
 
 
@@ -296,6 +323,17 @@ class Market:
 
     def clear(self) -> None:
         self._cache.clear()
+
+
+_market: Market | None = None
+
+
+def shared_market() -> Market:
+    """Instance unique du processus : sans elle, le cache d'une heure est perdu à chaque appel."""
+    global _market
+    if _market is None:
+        _market = Market()
+    return _market
 
 
 async def _http_get(url: str, headers: dict[str, str] | None = None) -> str:

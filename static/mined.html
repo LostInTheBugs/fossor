@@ -60,6 +60,12 @@ input[type=checkbox]{width:auto}
 .panel.active{display:block}
 .toast{position:fixed;bottom:20px;right:20px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 18px;font-size:13px;z-index:200;display:none;max-width:420px}
 pre.out{background:#0e1218;border:1px solid var(--border);border-radius:8px;padding:10px;font-size:11px;max-height:280px;overflow:auto;white-space:pre-wrap;margin-top:10px}
+.rent-wrap{overflow-x:auto}
+.rent-wrap th.num{text-align:right}
+.rent-net{font-weight:600}
+.rent-main{background:#1f2733}
+.chip.warn{background:#3a2f14;color:var(--yellow);border:1px solid var(--yellow)}
+td .sub,.rent-note{color:var(--muted);font-size:11px;line-height:1.5}
 .foot{color:var(--muted);font-size:11px;margin-top:16px;text-align:right}
 </style>
   <script src="/static/nav.js" defer></script>
@@ -141,7 +147,17 @@ pre.out{background:#0e1218;border:1px solid var(--border);border-radius:8px;padd
     <div class="card">
       <h2>Aide au choix — rentabilité par device</h2>
       <div class="sub" id="rentSources">Chargement des sources…</div>
-      <div class="sub" id="rentHint">Classement net/jour : revenu WhatToMine − électricité au tarif §4.15. Choisir un token ici ne lance rien : il sera pris en compte au prochain retour au défaut.</div>
+      <div class="sub" id="rentHint">Net par jour après frais du mineur, frais de pool et électricité, classé sur le scénario central. Ce sont des estimations, pas des prévisions. Choisir un token ici ne lance rien : il sera pris en compte au prochain retour au défaut.</div>
+      <form class="inline" id="rentForm" style="margin:14px 0 6px">
+        <label>Durée<select id="rsHorizon"><option value="24">24 h</option><option value="48">48 h</option><option value="72">72 h</option><option value="96">96 h</option></select></label>
+        <label>Cours ± % (24 h)<input id="rsPrice" type="number" min="0" max="90" step="any" required style="width:110px"></label>
+        <label>Difficulté ± % (24 h)<input id="rsDifficulty" type="number" min="0" max="200" step="any" required style="width:125px"></label>
+        <label>Disponibilité centrale %<input id="rsAvailability" type="number" min="1" max="100" step="any" required style="width:135px"></label>
+        <label>Disponibilité pessimiste %<input id="rsAvailabilityLow" type="number" min="1" max="100" step="any" required style="width:145px"></label>
+        <label>Frais de pool si inconnus %<input id="rsPoolFee" type="number" min="0" max="50" step="any" required style="width:150px"></label>
+        <button class="btn outline" type="submit">Recalculer</button>
+      </form>
+      <div class="rent-note" id="rentAssumptions"></div>
       <div id="rentDevices"></div>
       <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:14px">
         <label style="flex-direction:column;align-items:flex-start">Autre coin du catalogue
@@ -508,25 +524,77 @@ $('#importForm').addEventListener('submit', async event => {
 // ── Aide au choix du token par défaut (§4.19) ────────────────────
 let rentData = null;
 
+const RENT_VERDICTS = {
+  solid: ['on', 'solide', 'Net positif même dans le scénario pessimiste'],
+  fragile: ['warn', 'fragile', 'Net positif dans le scénario central, négatif dans le pessimiste'],
+  unlikely: ['warn', 'peu probable', 'Net positif seulement dans le scénario optimiste'],
+  loss: ['off', 'à perte', 'Net négatif dans les trois scénarios']
+};
+const RENT_FIELDS = {
+  horizon_h: '#rsHorizon', price_pct: '#rsPrice', difficulty_pct: '#rsDifficulty',
+  availability_central_pct: '#rsAvailability', availability_low_pct: '#rsAvailabilityLow', pool_fee_pct: '#rsPoolFee'
+};
+
+function rentFee(name, fee) {
+  if (!fee) return '';
+  const value = fee.low === fee.high ? nf(fee.central, 2) : `${nf(fee.low, 2)} à ${nf(fee.high, 2)}`;
+  return `<div class="sub" title="${esc(fee.source)}">${name} ${value} %${fee.known ? '' : ' ?'}</div>`;
+}
+
+function rentNet(estimate, main) {
+  const net = estimate ? estimate.net_eur_day : null;
+  const color = net === null || net === undefined ? 'var(--muted)' : (net > 0 ? 'var(--green)' : 'var(--red)');
+  return `<td class="num rent-net${main ? ' rent-main' : ''}" style="color:${color}">${fmtEur(net)}</td>`;
+}
+
+function showRentSettings(data) {
+  const s = data.scenarios;
+  if (!s) return;
+  for (const [key, selector] of Object.entries(RENT_FIELDS)) $(selector).value = s[key];
+  const widen = Math.sqrt(s.horizon_h / 24);
+  const kwh = v => nf(v, 4) + ' €/kWh';
+  $('#rentAssumptions').textContent =
+    `Moyenne par jour sur ${s.horizon_h} h. Cours ± ${nf(s.price_pct * widen, 1)} % et difficulté ± ${nf(s.difficulty_pct * widen, 1)} % sur cette durée. `
+    + `Électricité : ${kwh(data.tariff_avg_eur_kwh)} en moyenne`
+    + (data.tariff_high_eur_kwh > data.tariff_avg_eur_kwh ? `, ${kwh(data.tariff_high_eur_kwh)} au pire si les jours Tempo à venir sont les plus chers. ` : '. ')
+    + `Un « ? » signale des frais supposés.`;
+}
+
+async function saveRentSettings(event) {
+  event.preventDefault();
+  const body = {};
+  for (const [key, selector] of Object.entries(RENT_FIELDS)) body[key] = Number($(selector).value);
+  try {
+    await api('/api/tokens/scenarios', {method: 'POST', body: JSON.stringify(body)});
+    await loadRentability();
+  } catch (e) { toast('Refus : ' + e.message, true); }
+}
+
 function rentRows(dev) {
   if (!dev.rows || !dev.rows.length) {
     return `<div class="sub">${esc(dev.error || 'Aucune donnée pour ce modèle.')}</div>`;
   }
-  const rows = dev.rows.map(r => `
+  const rows = dev.rows.map(r => {
+    const sc = r.scenarios || {};
+    const [cls, label, why] = RENT_VERDICTS[r.verdict] || ['idle', 'incomplet', 'Cours, hashrate ou consommation manquant'];
+    const gain = r.gain_vs_current_eur_day;
+    return `
     <tr class="${r.current ? 'rent-current' : ''}">
       <td class="num">${r.rank}</td>
-      <td>${esc(r.coin)} <span class="mono">${esc(r.tag || '')}</span>${r.current ? ' <span class="chip on">actuel</span>' : ''}</td>
-      <td>${esc(r.algo || '—')}</td>
-      <td class="num">${esc(r.hashrate_label || nf(r.hashrate_hs, 0))}</td>
-      <td class="num">${nf(r.power_w, 0)} W</td>
-      <td class="num">${fmtEur(r.revenue_eur_day)}</td>
+      <td>${esc(r.coin)} <span class="mono">${esc(r.tag || '')}</span>${r.current ? ' <span class="chip on">actuel</span>' : ''}${r.solo ? ' <span class="chip idle">solo</span>' : ''}<div class="sub">${esc(r.algo || '—')}</div></td>
+      <td class="num">${esc(r.hashrate_label || nf(r.hashrate_hs, 0))}<div class="sub">${nf(r.power_w, 0)} W</div></td>
+      <td class="num">${rentFee('mineur', r.fees && r.fees.miner)}${rentFee('pool', r.fees && r.fees.pool)}</td>
+      <td class="num" title="Sans frais ni arrêt : ${esc(fmtEur(r.gross_revenue_eur_day))}">${fmtEur(r.revenue_eur_day)}</td>
       <td class="num">${fmtEur(r.cost_eur_day)}</td>
-      <td class="num" style="font-weight:600;color:${(r.net_eur_day || 0) > 0 ? 'var(--green,#2e7d32)' : 'var(--red,#c62828)'}">${fmtEur(r.net_eur_day)}</td>
+      ${rentNet(sc.pessimistic)}
+      ${rentNet(sc.central, true)}
+      ${rentNet(sc.optimistic)}
+      <td><span class="chip ${cls}" title="${esc(why)}">${esc(label)}</span>${gain === null || gain === undefined ? '' : `<div class="sub">${gain > 0 ? '+' : ''}${fmtEur(gain)} / actuel</div>`}</td>
       <td><button class="btn sm" onclick="chooseToken('${esc(dev.kind)}','${esc(dev.model)}','${esc(r.tag || '')}')">Définir</button></td>
-    </tr>`).join('');
-  return `<div class="card pad0" style="margin-top:10px">
+    </tr>`; }).join('');
+  return `<div class="card pad0 rent-wrap" style="margin-top:10px">
     <table>
-      <thead><tr><th class="num">#</th><th>Coin</th><th>Algo</th><th class="num">Hashrate attendu</th><th class="num">Conso</th><th class="num">Revenu/j</th><th class="num">Élec/j</th><th class="num">Net/j</th><th></th></tr></thead>
+      <thead><tr><th class="num">#</th><th>Coin</th><th class="num">Hashrate</th><th class="num">Frais</th><th class="num">Revenu/j</th><th class="num">Élec/j</th><th class="num">Pessimiste</th><th class="num rent-main">Central</th><th class="num">Optimiste</th><th>Avis</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   </div>`;
@@ -547,6 +615,7 @@ async function loadRentability() {
     return;
   }
   rentData = data;
+  showRentSettings(data);
   const src = (data.sources || []).map(s =>
     `<span class="chip ${s.ok ? 'on' : 'off'}" title="${esc(s.detail || '')}">${esc(s.name)}${s.fetched_at ? ' · ' + esc(s.fetched_at) : ''}</span>`
   ).join(' ');
@@ -606,6 +675,8 @@ document.addEventListener('DOMContentLoaded', () => {
   if (payBtn) payBtn.addEventListener('click', () => loadPayments().catch(e => toast(e.message, true)));
   const tab = document.querySelector('button[data-panel="default"]');
   if (tab) tab.addEventListener('click', () => loadRentability());
+  const rentForm = $('#rentForm');
+  if (rentForm) rentForm.addEventListener('submit', saveRentSettings);
   const btn = $('#rentOtherSave');
   if (btn) btn.addEventListener('click', () => {
     const ticker = $('#rentOther').value;
