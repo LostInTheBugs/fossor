@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026.12.002 (en cours)
+## 2026.12.002 — 2026-12-25
 
 ### Audit (suite) — points restés ouverts
 
