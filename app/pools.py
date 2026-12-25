@@ -396,6 +396,7 @@ async def luckypool_balance(address: str, coin: str = "PRL", pool_host: str = ""
     record["raw"].update({
         "pool_hashrate_hs": aggregate.get("pool_hashrate_hs"),
         "coin_units_verified": verified,
+        "fee": aggregate.get("fee_pct"),
         "min_payment_threshold": aggregate.get("min_payment_threshold"),
     })
     return record

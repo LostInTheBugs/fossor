@@ -368,6 +368,44 @@ def price_at(moment: datetime, tariff: dict[str, Any]) -> float:
     return float(price_info(moment, tariff)["price_eur_kwh"])
 
 
+def _worst_tempo_day(day: date) -> str:
+    """Couleur la plus chère possible : rouge du 1er novembre au 31 mars hors
+    week-end, blanc du lundi au samedi, toujours bleu le dimanche."""
+    if day.weekday() == 6:
+        return "blue"
+    if day.weekday() < 5 and day.month in (11, 12, 1, 2, 3):
+        return "red"
+    return "white"
+
+
+def average_prices(start: datetime, hours: float, tariff: dict[str, Any]) -> tuple[float, float]:
+    """€/kWh moyen de *start* à *start* + *hours* : ``(attendu, le plus cher possible)``.
+
+    Les deux ne diffèrent qu'en Tempo, où la couleur des jours suivants n'est
+    pas encore connue. Pas de 5 minutes : les plages se règlent à la minute,
+    l'écart est négligeable.
+    """
+    if tariff.get("mode", "fixed") == "fixed":
+        price = price_at(start, tariff)
+        return price, price
+    today = _local(start).date()
+    tempo = tariff.get("tempo") or {}
+    variants = {
+        colour: {**tariff, "tempo": {**tempo, "day": colour, "auto": {}}} for colour in TEMPO_COLORS
+    }
+    steps = max(1, int(hours * 12))
+    expected = worst = 0.0
+    for index in range(steps):
+        moment = start + timedelta(minutes=5 * index)
+        price = price_at(moment, tariff)
+        expected += price
+        day = _local(moment).date()
+        if tariff.get("mode") == "tempo" and day > today:
+            price = max(price, price_at(moment, variants[_worst_tempo_day(day)]))
+        worst += price
+    return expected / steps, worst / steps
+
+
 def tariff_label(tariff: dict[str, Any]) -> str:
     mode = tariff.get("mode")
     if mode == "fixed":

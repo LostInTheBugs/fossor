@@ -2,6 +2,17 @@
 
 ## 2026.12.003 (en cours)
 
+### Rentabilité en trois scénarios
+
+- **Pessimiste, central, optimiste** (`app/scenarios.py`) : l'aide au choix du token par défaut affiche trois nets par jour, sur une durée de 24 à 96 h. Les scénarios tiennent compte de la variation du cours et de la difficulté, de la disponibilité du matériel et des frais. Le classement et la proposition suivent le scénario central : **les montants affichés baissent**, puisqu'ils ignoraient les frais jusqu'ici.
+- **Frais du mineur** (`app/mining_fees.py`) : commissions publiées par SRBMiner, lolMiner, T-Rex, Rigel, bzMiner, GMiner et XMRig, relevées le 2026-12-25. Le logiciel vient du profil du coin ; sans profil, la fourchette des mineurs connus est retenue.
+- **Frais de pool** : ceux que Luckypool annonce, enregistrés au prochain relevé des soldes ; sinon une hypothèse réglable (1 %).
+- **Électricité** (`app/energy.py`) : prix moyen du kWh sur toute la durée, au lieu du prix à l'instant de la consultation. En Tempo, le scénario pessimiste prend la couleur la plus chère possible pour les jours à venir.
+- **Avis par token** : solide, fragile, peu probable ou à perte, avec le gain par rapport au token actuel. En solo, les scénarios extrêmes tiennent compte de la chance de trouver un bloc.
+- **Hypothèses réglables** dans la page, et par `GET`/`POST /api/tokens/scenarios`.
+- **Corrigé** : le cache d'une heure de WhatToMine était perdu à chaque affichage.
+- **Tests** : `tests/test_scenarios.py`.
+
 ### Compatibilité GPU par algorithme
 
 - **Fin du seuil unique de 4 Go** (`app/gpu_compat.py`, `app/criteria.py`) : le critère GPU compare la mémoire de chaque carte au besoin de l'algorithme. Trois réponses par carte : compatible, à confirmer, mémoire insuffisante. Chaque besoin porte sa source ; sans source fiable, le verdict reste « à confirmer ».
