@@ -33,7 +33,10 @@ def test_readme_documente_le_defaut_et_l_exposition_lan():
 
 
 def test_changelog_signale_le_changement_de_comportement():
+    # La section de la release qui a introduit le changement (2026.12.001),
+    # pas la première section : elle doit rester vraie après les suivantes.
     text = (ROOT / "CHANGELOG.md").read_text()
-    head = text.split("\n## ", 2)[1]
-    assert "changement de comportement" in head.lower()
-    assert "FOSSOR_BIND" in head
+    sections = text.split("\n## ")[1:]
+    release = next(section for section in sections if section.startswith("2026.12.001"))
+    assert "changement de comportement" in release.lower()
+    assert "FOSSOR_BIND" in release
