@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app import analyses as A
+from app import criteria as CRIT
 from app import rules as R
 from app.database import get_db
 from app.dependencies import require_login
@@ -168,6 +169,15 @@ def token_table(
     tokens = A.token_rows([A.analysis_to_dict(row) for row in rows], _aliases(db))
     selected = [item.strip() for item in verdicts.split(",") if item.strip()]
     filtered = A.filter_token_rows(tokens, selected, q)
+    # Calculé à l'affichage : le verdict suit l'inventaire actuel, pas celui de l'analyse.
+    inventory = CRIT.gpu_inventory(db)
+    for row in filtered:
+        compat = CRIT.gpu_criterion(
+            db, row["algo"], row["ticker"], row["vram_min_mb"], inventory=inventory
+        )
+        row["gpu_compat"] = compat
+        if row["verdict"] == "retenu" and compat["verdict"] == "ko":
+            row["warnings"] = [*row["warnings"], f"token retenu sans GPU compatible : {compat['note']}."]
     return {
         "tokens": filtered,
         "total": len(tokens),

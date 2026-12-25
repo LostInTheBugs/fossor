@@ -5,15 +5,16 @@ il est éditable dans l'UI et **c'est lui que la veille lit** via
 ``GET /api/hermes/context`` — plus aucune copie figée dans un skill.
 
 Seul le critère « Compatible avec les GPU de Fred » est calculé : il s'appuie
-sur l'inventaire réel des GPU de Fossor (modèle et VRAM), jamais sur une liste
-de modèles figée.
+sur l'inventaire réel des GPU de Fossor (modèle et VRAM) et sur le besoin
+mémoire de chaque algorithme (:mod:`app.gpu_compat`), jamais sur une liste de
+modèles figée.
 """
 
 from __future__ import annotations
 
-import re
-import unicodedata
 from typing import Any
+
+from app import gpu_compat as GC
 
 #: Texte initial, repris mot pour mot de Fred.
 DEFAULT_CRITERIA: list[dict[str, Any]] = [
@@ -84,51 +85,11 @@ DEFAULT_CONTRE: list[str] = [
     "Bascule CPU→GPU à anticiper.",
 ]
 
-#: Familles d'algos CPU : le critère GPU n'a pas à se prononcer (``na``).
-CPU_ALGOS = (
-    "randomx",
-    "cryptonight",
-    "argon",
-    "verushash",
-    "ghostrider",
-    "yescrypt",
-    "cpupower",
-    "scrypt-jane",
-    "nighthash",
-    "boundhash",
-)
-
-#: Familles d'algos GPU connues des mineurs cités par Fred.
-GPU_ALGOS = (
-    "ethash",
-    "etchash",
-    "kawpow",
-    "autolykos",
-    "kaspa",
-    "kheavyhash",
-    "blake3",
-    "scrypt",
-    "equihash",
-    "cuckatoo",
-    "cuckaroo",
-    "firopow",
-    "progpow",
-    "zelhash",
-    "beamhash",
-    "octopus",
-    "karlsenhash",
-    "pyrinhash",
-    "nexapow",
-)
-
-
-def _plain(value: Any) -> str:
-    text = unicodedata.normalize("NFKD", str(value or ""))
-    return "".join(char for char in text if not unicodedata.combining(char)).lower()
-
-
 def gpu_inventory(db: Any) -> list[dict[str, Any]]:
-    """GPU réellement inventoriés : modèle, VRAM, machine, nombre."""
+    """GPU réellement inventoriés : modèle, VRAM, machine, nombre.
+
+    ``usable`` est faux pour une puce intégrée ou une carte exclue du minage.
+    """
     from app.models import Device, Machine
 
     rows = (
@@ -138,16 +99,18 @@ def gpu_inventory(db: Any) -> list[dict[str, Any]]:
         .order_by(Machine.name, Device.index)
         .all()
     )
-    grouped: dict[tuple[str, int], dict[str, Any]] = {}
+    grouped: dict[tuple[str, int, bool], dict[str, Any]] = {}
     for device, machine in rows:
         model = (device.model or device.vendor or "GPU").strip()
         vram = int(device.vram_mb or 0)
-        key = (model, vram)
+        usable = bool(device.enabled_for_mining) and not device.integrated
+        key = (model, vram, usable)
         entry = grouped.get(key)
         if entry is None:
             grouped[key] = {
                 "model": model,
                 "vram_mb": vram,
+                "usable": usable,
                 "machines": [machine.name],
                 "count": 1,
             }
@@ -170,35 +133,73 @@ def inventory_summary(inventory: list[dict[str, Any]]) -> str:
     return ", ".join(parts)
 
 
-def gpu_criterion(db: Any, algo: Any) -> dict[str, Any]:
-    """Verdict du critère GPU pour un algo, calculé sur l'inventaire réel.
+def gpu_criterion(
+    db: Any,
+    algo: Any,
+    coin: Any = "",
+    vram_min_mb: int | None = None,
+    inventory: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Verdict du critère GPU pour un algo, calculé carte par carte.
 
-    * inventaire vide → ``ko`` (rien ne peut être miné) ;
+    * aucun GPU utilisable → ``ko`` ;
     * algo CPU connu → ``na`` (le critère GPU ne s'applique pas) ;
-    * algo GPU connu → ``ok`` si au moins un GPU dédié est présent ;
-    * algo inconnu ou vide → ``warn`` : à confirmer contre les modèles réels.
+    * algo inconnu ou vide → ``warn`` : à confirmer contre les modèles réels ;
+    * algo GPU → meilleur verdict des cartes, avec le détail dans ``cards``.
     """
-    text = _plain(algo)
-    inventory = gpu_inventory(db)
-    summary = inventory_summary(inventory)
-    dedicated = [entry for entry in inventory if entry["vram_mb"] >= 4096]
+
+    def result(verdict: str, note: str, cards: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return {"key": "gpu", "verdict": verdict, "note": note, "cards": cards or []}
+
+    if inventory is None:
+        inventory = gpu_inventory(db)
     if not inventory:
-        return {"key": "gpu", "verdict": "ko", "note": "aucun GPU inventorié dans Fossor"}
-    if not text:
-        return {"key": "gpu", "verdict": "warn", "note": f"algo non renseigné — GPU : {summary}"}
-    if any(name in text for name in CPU_ALGOS):
-        return {"key": "gpu", "verdict": "na", "note": "algo CPU : minable en VM, sans GPU"}
-    if any(name in text for name in GPU_ALGOS):
-        if dedicated:
-            return {"key": "gpu", "verdict": "ok", "note": f"algo GPU supporté — GPU : {summary}"}
-        return {"key": "gpu", "verdict": "warn", "note": f"aucun GPU ≥ 4 Go — GPU : {summary}"}
-    if re.search(r"\b(gpu|cuda|opencl)\b", text):
-        return {"key": "gpu", "verdict": "ok", "note": f"algo GPU annoncé — GPU : {summary}"}
-    return {
-        "key": "gpu",
-        "verdict": "warn",
-        "note": f"algo inconnu, à confirmer sur l'inventaire — GPU : {summary}",
-    }
+        return result("ko", "aucun GPU inventorié dans Fossor")
+    kind, requirement = GC.resolve(algo)
+    if kind == "cpu":
+        return result("na", "algo CPU : minable en VM, sans GPU")
+    usable = [entry for entry in inventory if entry["usable"]]
+    if not usable:
+        return result("ko", f"aucun GPU dédié activé pour le minage — GPU : {inventory_summary(inventory)}")
+    if requirement is None:
+        label = "algo non renseigné" if kind == "empty" else "algo inconnu, à confirmer sur l'inventaire"
+        return result("warn", f"{label} — GPU : {inventory_summary(usable)}")
+    need = GC.need_for(requirement, coin, vram_min_mb)
+    cards = [
+        {
+            "model": entry["model"],
+            "vram_mb": entry["vram_mb"],
+            "count": entry["count"],
+            "verdict": GC.card_verdict(entry["vram_mb"], need),
+        }
+        for entry in usable
+    ]
+    parts = []
+    for verdict, label in (("ok", "compatible"), ("warn", "à confirmer"), ("ko", "mémoire insuffisante")):
+        group = [card for card in cards if card["verdict"] == verdict]
+        if group:
+            parts.append(f"{label} : {inventory_summary(group)}")
+    verdicts = {card["verdict"] for card in cards}
+    best = next(verdict for verdict in ("ok", "warn", "ko") if verdict in verdicts)
+    return result(best, f"{requirement.family} — {need.text} — " + " ; ".join(parts), cards)
+
+
+def gpu_compatibility(db: Any, inventory: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Verdict de chaque famille d'algos GPU connue, servi à la veille."""
+    if inventory is None:
+        inventory = gpu_inventory(db)
+    rows = []
+    for patterns, requirement in GC.TABLE:
+        verdict = gpu_criterion(db, patterns[0], inventory=inventory)
+        rows.append(
+            {
+                "algo": requirement.family,
+                "verdict": verdict["verdict"],
+                "note": verdict["note"],
+                "source": requirement.source,
+            }
+        )
+    return rows
 
 
 def criteria_block(db: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -219,7 +220,7 @@ def criteria_block(db: Any, params: dict[str, Any] | None = None) -> dict[str, A
         if entry["computed"] == "gpu_inventory":
             entry["inventory"] = inventory
             entry["inventory_summary"] = summary
-            entry["evaluation"] = gpu_criterion(db, "")
+            entry["evaluation"] = gpu_criterion(db, "", inventory=inventory)
         criteria.append(entry)
     return {
         "rule_id": "criteria",
@@ -230,4 +231,8 @@ def criteria_block(db: Any, params: dict[str, Any] | None = None) -> dict[str, A
         "contre": list(data.get("contre") or DEFAULT_CONTRE),
         "gpu_inventory": inventory,
         "gpu_inventory_summary": summary,
+        "gpu_compatibility": gpu_compatibility(db, inventory),
+        "gpu_compatibility_note": "Besoin mémoire par algorithme. Si le projet annonce sa VRAM "
+        "minimale ou la taille de son DAG, la transmettre dans « vram_min_mb » (Mo) : candidat "
+        "d'une analyse et champ candidate d'une proposition.",
     }

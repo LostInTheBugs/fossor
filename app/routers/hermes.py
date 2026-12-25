@@ -275,7 +275,9 @@ async def post_proposal(
         "proposal",
         f"proposition Hermes : {campaign.coin}, profil #{campaign.profile_id}, {len(devices)} device(s)",
         actor="hermes",
-        detail={"analysis_id": campaign.analysis_id, "reasons": []},
+        detail={
+            "analysis_id": campaign.analysis_id, "reasons": [], "warnings": verdict["warnings"],
+        },
     )
     db.commit()
     _audit(
@@ -376,6 +378,7 @@ async def post_proposal(
         "auto_launch": bool(started),
         "auto_launch_detail": {**plan, "started": started, "kind": kind, "simulated": bool(simulated), "reason": reason},
         "boost": boost_brief,
+        "warnings": verdict["warnings"],
         "stage": "4b",
         "message": message,
     }
