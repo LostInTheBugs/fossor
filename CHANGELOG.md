@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026.12.003 (en cours)
+## 2026.12.003 — 2026-12-25
 
 ### Rentabilité en trois scénarios
 
