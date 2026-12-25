@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.003 (en cours)
+
+### Tests automatiques avant release
+
+- **Nouveau workflow `tests.yml`** : la suite pytest tourne sur GitHub à chaque pull request et à chaque push sur `main`, sous Python 3.12 comme dans l'image. Les fichiers de tests sont répartis entre quatre machines pour raccourcir l'attente.
+- **`release.yml` attend les tests** : la release GitHub et les images GHCR ne sont publiées que si toute la suite passe sur le commit du tag.
+- Hors périmètre : tests e2e (navigateur), d'intégration (cible SSH jetable) et réseau, toujours à lancer à la main.
+
 ## 2026.12.002 — 2026-12-25
 
 ### Audit (suite) — points restés ouverts

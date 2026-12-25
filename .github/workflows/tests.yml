@@ -1,0 +1,55 @@
+name: Tests
+
+# Lancé sur chaque pull request et chaque push sur main, et appelé par
+# release.yml : une release n'est publiée que si toute la suite passe.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.part }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # Une partie en échec n'arrête pas les autres : on veut la liste complète.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      # app.database lit l'URL au chargement du module, avant les fixtures ;
+      # sans elle, il cherche /data/fossor.db, absent du runner.
+      DATABASE_URL: sqlite:////tmp/fossor-ci/fossor.db
+      FOSSOR_DATA_DIR: /tmp/fossor-ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Même version de Python que le Dockerfile.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest pytest-asyncio
+
+      # Les fichiers sont répartis entre quatre machines. Dans chacune, les
+      # tests restent en série : pytest-xdist casse la suite.
+      # Hors périmètre : e2e (navigateur), integration (cible SSH jetable) et
+      # network (appels réels à Internet).
+      - name: Run tests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/fossor-ci
+          mapfile -t FILES < <(ls tests/test_*.py | awk -v p="${{ matrix.part }}" 'NR % 4 == p % 4')
+          echo "${#FILES[@]} fichiers dans cette partie"
+          python -m pytest -q -ra --durations=10 \
+            -m "not e2e and not integration and not network" "${FILES[@]}"

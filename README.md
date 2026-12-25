@@ -212,6 +212,7 @@ bandeau « service fossor-updater absent ».
 ├── tests/                   # pytest (unit/API, intégration SSH) et tests/e2e (Playwright)
 ├── updater/                 # compagnon de mise à jour (socket Docker, pas de port)
 ├── scripts/                 # vérification des tags de release
+├── .github/workflows/       # tests (PR, main) et release (publiée seulement si les tests passent)
 ├── Dockerfile, Dockerfile.e2e
 ├── docker-compose.yml       # application + updater
 ├── docker-compose.socket-proxy.yml  # option : socket Docker médiatisé

@@ -10,7 +10,15 @@ permissions:
   packages: write
 
 jobs:
+  # Rien n'est publié (release GitHub, images GHCR) tant que la suite de tests
+  # n'est pas passée sur le commit du tag.
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   release:
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -49,6 +57,7 @@ jobs:
           prerelease: false
 
   docker:
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
