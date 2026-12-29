@@ -103,7 +103,7 @@ class TestAudit:
 
         server_key = asyncssh.generate_private_key("ssh-ed25519")
 
-        async def fake_read(host, port):
+        async def fake_read(host, port, pinned_public_key=None):
             return server_key
 
         monkeypatch.setattr("app.ssh_client.read_server_host_key", fake_read)

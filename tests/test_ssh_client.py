@@ -86,10 +86,61 @@ def _patch_connect(conn, calls=None):
 
 
 def _patch_key():
-    async def fake_key(host, port):
+    async def fake_key(host, port, pinned_public_key=None):
         return SERVER_KEY
 
     return patch("app.ssh_client.read_server_host_key", side_effect=fake_key)
+
+
+# ── Plusieurs clés d'hôte (régression asyncssh 2.25) ──────────────────
+HOST_KEY_TYPES = {"ssh-rsa": {"key_size": 2048}, "ecdsa-sha2-nistp256": {}, "ssh-ed25519": {}}
+
+
+@pytest.fixture(scope="module")
+def keys():
+    return {k: asyncssh.generate_private_key(k, **kw) for k, kw in HOST_KEY_TYPES.items()}
+
+
+class TestSeveralHostKeys:
+    """asyncssh 2.25 préfère ed25519 là où 2.24 lisait RSA : la clé comparée
+    doit être celle du type épinglé, pas celle que la bibliothèque préfère."""
+
+    @staticmethod
+    def _read(server_keys, pinned):
+        from app.ssh_client import _resolve_host_key
+
+        async def go():
+            server = await asyncssh.listen("127.0.0.1", 0, server_host_keys=server_keys)
+            try:
+                return await _resolve_host_key(
+                    host="127.0.0.1", port=server.get_port(),
+                    pinned_fp=_fingerprint_of(pinned), pinned_public_key=_public_key_of(pinned),
+                    machine_id=None, audit_kind="collect", start=0.0,
+                )
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        return asyncio.run(go())
+
+    @pytest.mark.parametrize("kind", HOST_KEY_TYPES)
+    def test_pinned_type_is_read(self, keys, kind):
+        trusted, fingerprint, failure = self._read(list(keys.values()), keys[kind])
+        assert failure is None
+        assert fingerprint == _fingerprint_of(keys[kind])
+        assert trusted is not None
+
+    @pytest.mark.parametrize("kind", HOST_KEY_TYPES)
+    def test_other_key_of_same_type_is_refused(self, keys, kind):
+        stranger = asyncssh.generate_private_key(kind, **HOST_KEY_TYPES[kind])
+        trusted, _, failure = self._read(list(keys.values()), stranger)
+        assert trusted is None
+        assert failure["error"].startswith("Empreinte changée")
+
+    def test_pinned_type_gone_is_a_mismatch(self, keys):
+        trusted, _, failure = self._read([keys["ssh-ed25519"]], keys["ssh-rsa"])
+        assert trusted is None
+        assert failure["error"].startswith("Empreinte changée")
 
 
 # ── Whitelist ─────────────────────────────────────────────────────────
@@ -285,7 +336,7 @@ class TestOutcomes:
     async def test_host_key_read_failure(self):
         machine = _FakeMachine(host_key=None)
 
-        async def unreachable(host, port):
+        async def unreachable(host, port, pinned_public_key=None):
             raise OSError("host unreachable")
 
         with patch("app.ssh_client.read_server_host_key", side_effect=unreachable):

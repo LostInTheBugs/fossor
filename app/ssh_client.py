@@ -60,10 +60,24 @@ def _public_key_of(key: Any) -> str:
     return key.export_public_key().decode().strip()
 
 
-async def read_server_host_key(host: str, port: int) -> Any:
-    """Read the server host key without authenticating anything."""
+def _host_key_algs(public_key: str | None) -> list[str] | None:
+    """Host-key algorithms matching the pinned key type (None: library default)."""
+    parts = (public_key or "").split()
+    if not parts:
+        return None
+    return ["rsa-sha2-512", "rsa-sha2-256"] if parts[0] == "ssh-rsa" else [parts[0]]
+
+
+async def read_server_host_key(host: str, port: int, pinned_public_key: str | None = None) -> Any:
+    """Read the server host key without authenticating anything.
+
+    A server owns several keys: ask for the type that was pinned, otherwise the
+    library's preference order decides which one is compared.
+    """
+    algs = _host_key_algs(pinned_public_key)
+    options = {"server_host_key_algs": algs} if algs else {}
     return await asyncio.wait_for(
-        asyncssh.get_server_host_key(host, port),
+        asyncssh.get_server_host_key(host, port, **options),
         timeout=HOST_KEY_TIMEOUT,
     )
 
@@ -209,8 +223,23 @@ async def _resolve_host_key(
 
     Must complete **before** any credential is handed to asyncssh.
     """
+    # Fresh read: never trust a possibly stale machine object (double pin).
+    if machine_id is not None:
+        db_fp, db_pub = _get_host_key_data(machine_id)
+        if db_fp:
+            pinned_fp, pinned_public_key = db_fp, db_pub
+
     try:
-        server_key = await read_server_host_key(host, port)
+        try:
+            server_key = await read_server_host_key(
+                host, port, pinned_public_key if pinned_fp else None
+            )
+        except asyncssh.KeyExchangeFailed:
+            if not (pinned_fp and pinned_public_key):
+                raise
+            # The server no longer owns a key of the pinned type: read the one
+            # it presents, so the mismatch below is reported and audited.
+            server_key = await read_server_host_key(host, port)
     except asyncio.TimeoutError:
         return None, "", _failure(start, f"SSH host key read timed out ({HOST_KEY_TIMEOUT} s)")
     except (asyncssh.Error, OSError) as exc:
@@ -218,12 +247,6 @@ async def _resolve_host_key(
 
     new_fp = _fingerprint_of(server_key)
     new_pub = _public_key_of(server_key)
-
-    # Fresh read: never trust a possibly stale machine object (double pin).
-    if machine_id is not None:
-        db_fp, db_pub = _get_host_key_data(machine_id)
-        if db_fp:
-            pinned_fp, pinned_public_key = db_fp, db_pub
 
     trusted_key = None
     if pinned_fp:
