@@ -42,6 +42,9 @@ NON_EXPORTED_SETTINGS = frozenset(
         # §4.14: notification secrets travel only inside the passphrase-encrypted
         # ``secrets`` block, never in the plain settings snapshot.
         "notification_secrets",
+        # Clé TLS présentée aux agents : propre à cette installation.
+        "agent_tls_key",
+        "agent_tls_cert",
     }
 )
 

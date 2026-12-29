@@ -20,12 +20,17 @@ services:
       # Pour un accès depuis le LAN : FOSSOR_BIND=0.0.0.0 (toutes interfaces)
       # ou l'IP précise de l'hôte.  Jamais sur Internet sans HTTPS.
       - "${FOSSOR_BIND:-127.0.0.1}:${FOSSOR_PORT:-8008}:8008"
+      # Agents des machines : HTTPS, certificat épinglé.  Suit FOSSOR_BIND ;
+      # FOSSOR_AGENT_BIND le sépare (interface derrière un proxy, agents en LAN).
+      - "${FOSSOR_AGENT_BIND:-${FOSSOR_BIND:-127.0.0.1}}:${FOSSOR_AGENT_PORT:-8009}:8009"
     volumes:
       - ./data:/data
     environment:
       - DATABASE_URL=sqlite:////data/fossor.db
       - FOSSOR_ADMIN_PASSWORD=${FOSSOR_ADMIN_PASSWORD}
       - FOSSOR_MASTER_KEY=${FOSSOR_MASTER_KEY}
+      # Port publié ci-dessus, repris dans les commandes d'installation d'agent.
+      - FOSSOR_AGENT_PORT=${FOSSOR_AGENT_PORT:-8009}
       # true derrière un proxy HTTPS : cookie de session `Secure`.
       - FOSSOR_COOKIE_SECURE=${FOSSOR_COOKIE_SECURE:-false}
       # L'application doit connaître l'image qu'elle exécute : c'est ce nom que

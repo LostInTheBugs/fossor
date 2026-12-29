@@ -1,5 +1,18 @@
 # Changelog
 
+## À venir
+
+### Agent sur les machines : relevés en push
+
+- **Un agent envoie les relevés à Fossor** (`agent/`, `app/agents.py`) : la machine ouvre elle-même la connexion. Un changement d'adresse ou de clé SSH ne la fait plus passer hors ligne. Le pilotage (démarrer, arrêter, limite de puissance) reste en SSH.
+- **Deux installations** : depuis Fossor (Machines → « Installer l'agent », en SSH), ou depuis la machine en lui donnant l'adresse de Fossor. Sans jeton, la machine attend votre approbation avec un code à comparer ; avec un jeton (usage unique, 15 minutes), elle est acceptée directement.
+- **SSH en secours** : après trois minutes de silence de l'agent, la collecte SSH reprend.
+- **Coupure de Fossor** : l'agent garde jusqu'à 12 h de relevés en mémoire et les renvoie ensuite. Ils complètent l'historique sans modifier l'état actuel.
+- **Lecture seule** : l'agent n'exécute aucune commande reçue du réseau. Ses commandes sont celles de la collecte SSH, réunies dans `app/probe_commands.py`.
+- **Nouveau port 8009** (HTTPS, certificat épinglé), séparé de l'interface. **À faire une fois** : reprendre le `docker-compose.yml` de cette version, car la mise à jour automatique ne change que l'image. Sans lui, tout fonctionne comme avant, sans agents.
+- **Limites** : systemd et Python 3.8 requis ; les ASIC restent lus en HTTP ; la mise à jour d'un agent se fait en le réinstallant.
+- **Tests** : `tests/test_agents.py`.
+
 ## 2026.12.004 — 2026-12-26
 
 ### Grille d'évaluation des tokens

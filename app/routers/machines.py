@@ -243,6 +243,9 @@ def delete_machine(machine_id: int, request: Request, db: Session = Depends(get_
     if not machine:
         raise HTTPException(status_code=404, detail="Machine not found")
     _audit(db, machine, "delete", actor=current_user if current_user else "system")
+    from app.agents import detach_machine
+
+    detach_machine(db, machine.id)
     db.delete(machine)
     db.commit()
     return {"ok": True}
