@@ -20,7 +20,7 @@ RUN useradd --uid 1000 --create-home --shell /bin/bash fossor \
 
 USER fossor
 
-EXPOSE 8008
+EXPOSE 8008 8009
 
 # §4.18 : lors d'un retour arrière, l'updater recrée le service avec
 # FOSSOR_RESTORE_BACKUP=<sauvegarde> ; l'entrée restaure la base *avant* que le

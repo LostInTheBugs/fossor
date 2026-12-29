@@ -560,6 +560,9 @@ def apply_import(
                 stats["devices"]["deleted"] += 1
         for uuid, machine in list(machines.items()):
             if uuid not in incoming_machines:
+                from app.agents import detach_machine
+
+                detach_machine(db, machine.id)
                 db.delete(machine)
                 stats["machines"]["deleted"] += 1
         db.flush()

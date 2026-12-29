@@ -6,6 +6,7 @@ from app.auth import router as auth_router
 from app.routers.security import router as security_router
 from app.routers.machines import router as machines_router
 from app.routers.hiveos import router as hiveos_router, router_settings as hiveos_settings_router
+from app.routers.agents import router as agents_router
 from app.routers.audit import router as audit_router
 from app.routers.devices import router as devices_router
 from app.routers.config import router as config_router
@@ -61,6 +62,7 @@ async def hermes_tick_journal(request: Request, call_next):
 app.include_router(auth_router)
 app.include_router(security_router)
 app.include_router(machines_router)
+app.include_router(agents_router)
 app.include_router(hiveos_router)
 app.include_router(hiveos_settings_router)
 app.include_router(audit_router)
@@ -207,6 +209,9 @@ async def startup():
     # §8 phase 2a: metrics collection every FOSSOR_COLLECT_INTERVAL seconds.
     from app import collector
     collector.start()
+    # Agents : écoute HTTPS à part, sur son propre port.
+    from app import agent_server
+    await agent_server.start()
     # §4.16 : relevé périodique borné des paiements de pool et blocs solo.
     from app import payments
     payments.start()
@@ -234,6 +239,13 @@ async def startup():
     finally:
         _db.close()
     observability.start_backup()
+
+
+@app.on_event("shutdown")
+async def _shutdown():
+    from app import agent_server
+
+    await agent_server.stop()
 
 
 @app.get("/", response_class=HTMLResponse)

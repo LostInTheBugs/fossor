@@ -87,6 +87,9 @@ uvicorn app.main:app --reload --port 8008
 | `FOSSOR_DATA_DIR` | Répertoire de la base SQLite et des sauvegardes de configuration. | `/data` |
 | `FOSSOR_PORT` | Port de l'hôte publié vers le 8008 du conteneur (Compose uniquement). | `8008` |
 | `FOSSOR_BIND` | Adresse d'écoute publiée par Compose : `127.0.0.1` par défaut (boucle locale, proxy TLS devant) ; `0.0.0.0` ou l'IP précise de l'hôte pour exposer sur le LAN. | `127.0.0.1` |
+| `FOSSOR_AGENT_PORT` | Port de l'hôte publié pour les agents (HTTPS). | `8009` |
+| `FOSSOR_AGENT_BIND` | Adresse d'écoute publiée pour les agents. | valeur de `FOSSOR_BIND` |
+| `FOSSOR_AGENT_LISTEN` | Adresse d'écoute interne des agents (installation sans Docker) ; `off` la désactive. | `0.0.0.0` |
 | `FOSSOR_COOKIE_SECURE` | Ajoute `Secure` au cookie de session (proxy HTTPS). | `false` |
 | `FOSSOR_UPDATE_CHECK_INTERVAL` | Secondes entre deux vérifications des releases GitHub ; `0` désactive la vérification de fond. | `3600` |
 | `DATABASE_URL` | Chaîne de connexion SQLAlchemy. | `sqlite:////data/fossor.db` |
@@ -103,6 +106,25 @@ FOSSOR_BIND=0.0.0.0        # toutes les interfaces, ou l'IP précise de l'hôte
 
 puis `docker compose up -d fossor`. Ne jamais exposer sur Internet sans HTTPS
 (`FOSSOR_COOKIE_SECURE=true` derrière le proxy).
+
+## Agents
+
+Un agent installé sur une machine Linux envoie ses relevés à Fossor. La machine doit
+joindre Fossor sur le port 8009 ; elle n'ouvre elle-même aucun port. Il faut systemd et
+Python 3.8 ou plus récent. Les ASIC n'ont pas d'agent.
+
+- **Depuis Fossor** : Machines → « Installer l'agent » (accès SSH préparé requis).
+- **Depuis la machine** : Machines → « Installer depuis la machine » donne la commande.
+  Sans jeton, comparez le code affiché des deux côtés avant d'approuver.
+
+Sur la machine : `systemctl status fossor-agent`, `journalctl -u fossor-agent`, et
+`sudo python3 /usr/local/lib/fossor-agent/fossor-agent.pyz uninstall` pour le retirer.
+
+Sécurité : l'agent n'exécute aucune commande reçue du réseau et vérifie l'empreinte du
+certificat de Fossor avant tout envoi. Son compte n'est ni root ni sudo, mais il reçoit
+`CAP_DAC_READ_SEARCH` et `CAP_SYS_PTRACE`, nécessaires pour lire les journaux des mineurs
+lancés par root. Ce sont des droits étendus : il peut lire tout fichier de la machine.
+Changer `FOSSOR_MASTER_KEY` rend la clé TLS illisible et arrête l'écoute des agents.
 
 ## API
 

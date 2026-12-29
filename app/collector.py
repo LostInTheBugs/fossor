@@ -457,7 +457,7 @@ def _api_hashrate(api: dict[str, Any] | None) -> bool:
 
 
 async def _fetch_miner_api(
-    machine, port: int, api_kind: str = ""
+    machine, port: int, api_kind: str = "", source: Any = None
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Direct GET, then the SSH relay (SRBMiner bound to 127.0.0.1).
 
@@ -466,6 +466,15 @@ async def _fetch_miner_api(
     hashrate ends up with an ``api_error`` instead of a silent « — »
     (2026.11.003-c4).
     """
+    if source is not None:
+        # L'agent a lu l'API sur la machine : aucune connexion depuis Fossor.
+        payload = _parse_api_payload(source.miner_api(port), api_kind)
+        if _api_hashrate(payload):
+            return payload, None
+        return payload, (
+            "API du mineur sans hashrate (agent)" if payload else "API du mineur injoignable (agent)"
+        )
+
     direct = await fetch_srbminer(machine.host, port)
     if _api_hashrate(direct):
         return direct, None
@@ -500,7 +509,7 @@ def _numeric(value: float | None) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
 
 
-async def _ensure_devices(db, machine) -> bool:
+async def _ensure_devices(db, machine, source: Any = None) -> bool:
     """Detect a machine once when it has no device row yet (§4.2).
 
     A machine that was never « detected » stores its GPU metrics with
@@ -517,11 +526,15 @@ async def _ensure_devices(db, machine) -> bool:
         .filter(Device.machine_id == machine.id, Device.present == True)  # noqa: E712
         .count()
     )
-    if present:
+    if source is not None:
+        # L'agent joint sa détection à son premier relevé, puis sur demande.
+        if not source.has_detection or (present and not source.detect_requested):
+            return False
+    elif present:
         return False
 
     try:
-        raw = await ssh_detect_hw(machine, actor="system")
+        raw = source.detect_hw() if source is not None else await ssh_detect_hw(machine, actor="system")
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("détection automatique de %s en échec: %s", machine.name, exc)
         return False
@@ -560,7 +573,9 @@ async def _ensure_devices(db, machine) -> bool:
     return True
 
 
-async def _enrich_cpu_state(db, machine, raw_stdout: str, stats: dict[str, Any]) -> str:
+async def _enrich_cpu_state(
+    db, machine, raw_stdout: str, stats: dict[str, Any], source: Any = None
+) -> str:
     """Hashrate CPU et état du CPU (2026.11.003-c7).
 
     One extra read-only probe per round: the miner APIs and logs found in the
@@ -586,7 +601,7 @@ async def _enrich_cpu_state(db, machine, raw_stdout: str, stats: dict[str, Any])
     # La fréquence, la charge et la puissance du CPU ne dépendent d'aucun mineur,
     # et c'est leur absence qui laissait `cpu MHz` vide sur les trois machines.
     try:
-        raw = await ssh_collect_cpu(machine, probes)
+        raw = source.collect_cpu() if source is not None else await ssh_collect_cpu(machine, probes)
     except Exception as exc:  # pragma: no cover - defensive
         logger.info("sonde CPU de %s en échec: %s", machine.name, exc)
         raw = {"ok": False, "error": str(exc)}
@@ -645,8 +660,12 @@ def _hive_cputemp(hive_stat: str) -> float | None:
     return None
 
 
-def _store_metrics(db, machine, stats: dict[str, Any], ts: str) -> int:
-    """Insert one metric row per parsed device, then upsert ``machine_status``."""
+def _store_metrics(db, machine, stats: dict[str, Any], ts: str, *, late: bool = False) -> int:
+    """Insert one metric row per parsed device, then upsert ``machine_status``.
+
+    *late* : relevé rattrapé après une coupure. Il complète l'historique mais ne
+    décrit pas l'état actuel, donc ``machine_status`` n'est pas touché.
+    """
     from app.models import Device, MachineStatus, Metric
 
     if not machine.uuid:
@@ -689,6 +708,9 @@ def _store_metrics(db, machine, stats: dict[str, Any], ts: str) -> int:
             power_w=_numeric(stats.get("total_power_w")),
         ))
         rows = 1
+    if late:
+        db.commit()
+        return rows
 
     status = (
         db.query(MachineStatus)
@@ -813,8 +835,18 @@ def _purge_once_a_day() -> None:
 
 
 # ── One machine ───────────────────────────────────────────────────────
-async def collect_machine(machine_id: int) -> dict[str, Any]:
-    """Collect, parse and store one machine. Never raises."""
+async def collect_machine(
+    machine_id: int, source: Any = None, ts: str | None = None, late: bool = False
+) -> dict[str, Any]:
+    """Collect, parse and store one machine. Never raises.
+
+    *source* : relevé déjà reçu d'un agent (:class:`app.agents.ReportSource`) ;
+    sans lui, le relevé se fait en SSH. *ts* est l'heure du relevé, *late* dit
+    qu'il s'agit d'un rattrapage : seules les métriques sont alors écrites.
+    """
+    # Les doublures de test gardent la signature d'origine : l'argument n'est
+    # passé que pour un relevé d'agent.
+    extra = {"source": source} if source is not None else {}
     from app.database import SessionLocal
     from app.models import Machine
     from app.ssh_client import ssh_collect_stats
@@ -826,7 +858,7 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
             return {"machine_id": machine_id, "online": False, "error": "machine inconnue"}
         if not machine.enabled or str(machine.usage) == "none":
             return {"machine_id": machine_id, "skipped": True}
-        if str(machine.auth_type) == "provision_pending":
+        if source is None and str(machine.auth_type) == "provision_pending":
             # §2.2: never attempt a connection before the account exists.
             return {
                 "machine_id": machine_id,
@@ -835,8 +867,11 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
                 "error": "machine pas encore préparée (provision_pending)",
             }
 
-        raw = await ssh_collect_stats(machine, actor="system")
-        ts = _now()
+        if source is not None:
+            raw = source.collect_stats()
+        else:
+            raw = await ssh_collect_stats(machine, actor="system")
+        ts = ts or _now()
         if not raw.get("ok"):
             error = raw.get("error", "collecte impossible")
             _store_offline(db, machine, error, ts)
@@ -877,14 +912,16 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
         from app.devices import mark_external_devices, set_external_miners
 
         miners = stats.get("miners") or []
-        set_external_miners(machine, miners, db=db)
-        db.commit()
+        if not late:
+            set_external_miners(machine, miners, db=db)
+            db.commit()
         # §4.2: first collection of a machine without devices → detect once,
         # so this round's GPU metrics attach by PCI bus instead of NULL.
-        await _ensure_devices(db, machine)
-        # Occupancy is refreshed every round, not only on the first detect.
-        mark_external_devices(db, machine, miners)
-        db.commit()
+        if not late:
+            await _ensure_devices(db, machine, **extra)
+            # Occupancy is refreshed every round, not only on the first detect.
+            mark_external_devices(db, machine, miners)
+            db.commit()
         if multi:
             total_accepted: int | None = None
             total_rejected: int | None = None
@@ -894,7 +931,7 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
                 owned = profile_devices(db, machine, profile)
                 if owned and profile.api_port:
                     api, api_error = await _fetch_miner_api(
-                        machine, int(profile.api_port), profile.api_kind or ""
+                        machine, int(profile.api_port), profile.api_kind or "", **extra
                     )
                 entry = _merge_profile_stats(stats, profile, api, owned)
                 entry["api_error"] = api_error if api is None else None
@@ -910,7 +947,7 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
             )
         elif stats.get("api_port"):
             api, api_error = await _fetch_miner_api(
-                machine, int(stats["api_port"]), stats.get("api_kind") or ""
+                machine, int(stats["api_port"]), stats.get("api_kind") or "", **extra
             )
             if api:
                 stats = merge_srbminer(stats, api)
@@ -942,7 +979,7 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
                 stats["api_error"] = None
 
         # Miners as displayed (coin + per-miner hashrate included).
-        cpu_probe_raw = await _enrich_cpu_state(db, machine, raw.get("stdout", ""), stats)
+        cpu_probe_raw = await _enrich_cpu_state(db, machine, raw.get("stdout", ""), stats, **extra)
         if multi:
             # Le hashrate CPU vient du journal (``_enrich_cpu_state``) : la
             # répartition par profil se fait après la sonde, sur les devices.
@@ -996,6 +1033,9 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
         if stats.get("total_hashrate_hs") is not None:
             stats["api_error"] = None
         stats["profiles"] = profile_rows
+        if late:
+            rows = _store_metrics(db, machine, stats, ts, late=True)
+            return {"machine_id": machine_id, "name": machine.name, "online": True, "rows": rows, "late": True}
         set_external_miners(machine, stats.get("miners") or [], db=db)
         # Diagnostic 2026.11.003-c8 : la collecte brute porte aussi la sonde CPU
         # (masquée), en tête pour survivre à la troncature de mask_raw_collect.
@@ -1041,6 +1081,11 @@ async def collect_machine(machine_id: int) -> dict[str, Any]:
 
 async def _guarded(machine_id: int, semaphore: asyncio.Semaphore) -> dict[str, Any]:
     async with semaphore:
+        from app import agents
+
+        covered = agents.covered_round(machine_id)
+        if covered is not None:
+            return covered
         try:
             return await asyncio.wait_for(collect_machine(machine_id), timeout=MACHINE_TIMEOUT)
         except asyncio.TimeoutError:

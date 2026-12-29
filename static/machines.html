@@ -115,6 +115,31 @@ tr.absent td{opacity:.5}
     </div>
   </div>
 
+  <!-- ── Agents : la machine envoie elle-même ses relevés ─────────── -->
+  <div class="card" id="agentCard" style="margin-bottom:18px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <div><div class="name"><b>Agents</b></div>
+        <div class="masked" style="font-size:12px">Un agent envoie les relevés à Fossor, sans port ouvert sur la machine. Le pilotage reste en SSH.</div></div>
+      <button class="btn sm" id="agentAddBtn">+ Installer depuis la machine</button>
+    </div>
+    <div id="agentState" class="pending-warning" style="display:none"></div>
+    <div id="agentHelp" class="dev-panel" style="display:none;margin-top:10px">
+      <div class="row">
+        <div class="field"><label>Adresse de Fossor, vue de la machine</label><input id="agentServer"></div>
+        <div class="field"><label>Rattacher à</label><select id="agentTarget"></select></div>
+      </div>
+      <div class="actions">
+        <button class="btn sm" id="agentTokenBtn">Commande avec jeton (15 min)</button>
+        <button class="btn sm outline" id="agentPlainBtn">Commande sans jeton (à approuver ici)</button>
+      </div>
+      <pre id="agentCommand" class="mono" style="display:none;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:10px;user-select:all"></pre>
+    </div>
+    <table style="margin-top:10px;display:none" id="agentTable">
+      <thead><tr><th>Machine</th><th>Adresse</th><th>Version</th><th>Dernier relevé</th><th>État</th><th></th></tr></thead>
+      <tbody id="agentBody"></tbody>
+    </table>
+  </div>
+
   <div id="updateBanner" style="display:none;margin-bottom:14px;padding:9px 14px;border:1px solid var(--yellow);border-radius:9px;background:#2a2416;font-size:12.5px">
     ⬆️ <span id="updateText"></span> · <a href="/settings" style="color:var(--accent)">voir les notes de version</a>
   </div>
@@ -557,7 +582,7 @@ const detailRow=(m)=>{
   const pending=m.auth_type==='provision_pending';
   let extraHtml='';
   if(pending){
-    extraHtml+=`<div class="pending-warning">⚠️ Machine <b>non préparée</b> — test et détection indisponibles.<br>
+    extraHtml+=`<div class="pending-warning">${agentOf(m.id)?'📡 Relevés reçus par l’agent. Le pilotage demande encore un accès SSH préparé.':'⚠️ Machine <b>non préparée</b> — test et détection indisponibles.'}<br>
       <button class="btn sm" onclick="retryProvision(${m.id})" style="margin-top:6px">🔄 Réessayer la préparation</button></div>`;
   }
   if(m.os_mismatch&&m.os_banner){
@@ -719,10 +744,11 @@ const setSimulation=async(id,real)=>{
 const loadMachines=async()=>{
   const data=await api('/api/machines');
   if(!data)return;
+  data.forEach(m=>{MACHINES[m.id]=m;});
+  await loadAgents();
   const tbody=$('#machBody');
   if(!data.length){$('#tableWrap').style.display='none';$('#emptyMsg').style.display='block';return;}
   $('#tableWrap').style.display='';$('#emptyMsg').style.display='none';
-  data.forEach(m=>{MACHINES[m.id]=m;});
   await Promise.all(data.map(async m=>{
     try{const d=await api('/api/machines/'+m.id+'/devices');DEVICES[m.id]=Array.isArray(d)?d:[];}
     catch(e){DEVICES[m.id]=DEVICES[m.id]||[];}
@@ -760,6 +786,7 @@ const loadMachines=async()=>{
           ${m.auth_type!=='provision_pending'?`<button class="btn sm outline" onclick="detectMachine(${m.id},this)">🔍 Détecter le matériel</button>`:'<span class="chip off" style="font-size:9px">Préparation requise</span>'}
           <button class="btn sm outline" onclick="openMiner(${m.id})" title="Profil, GPU et démarrage du mineur sur cette machine">⛏️ Mineur</button>
           <button class="btn sm outline" onclick="location.href='/benchmark?machine=${m.id}'" title="${isHiveos?'Benchmark de la limite de puissance — proposition seulement : HiveOS écrase nvidia-smi -pl':'Benchmark de la limite de puissance, paliers et retour vérifié'}">🌡️ Benchmark${isHiveos?' (proposition seulement)':''}</button>
+          ${m.auth_type!=='provision_pending'?`<button class="btn sm outline" onclick="installAgent(${m.id},this)" title="Copier et démarrer l'agent en SSH">📡 ${agentOf(m.id)?"Réinstaller l'agent":"Installer l'agent"}</button>`:''}
           ${(m.os_kind==='hiveos'||m.os_kind_detected==='hiveos')?`<button class="btn sm outline" onclick="openHiveos(${m.id})" title="Mineur de la flight sheet, watchdog, devices pris en charge">🐝 Pilotage HiveOS</button>`:''}
           ${m.auth_type==='fossor_key'?`<button class="btn sm outline" onclick="updatePreparation(${m.id},this)" title="Réinstaller le script fossor-gpu-pl et sa règle sudoers étroite (identifiants admin demandés une fois, non conservés)">🛡️ Mettre à jour la préparation</button>`:''}
           ${m.auth_type==='fossor_key'?`<button class="btn sm outline" onclick="deprovisionMachine(${m.id},this)" title="Retirer la clé publique, le fichier sudoers et l'accès Fossor">🔒 Retirer l'accès Fossor</button>`:''}
@@ -768,6 +795,98 @@ const loadMachines=async()=>{
   }).join('');
   data.filter(m=>m.machine_kind==='asic').forEach(m=>loadMachineWatchdog(m.id));
 };
+/* ── Agents ───────────────────────────────────────────────────────── */
+let AGENTS=[],AGENT_SERVER={},AGENT_SHA='';
+const agentOf=id=>AGENTS.find(a=>a.machine_id===id&&a.status==='approved');
+const machineOptions=(first)=>`<option value="">${first}</option>`+Object.values(MACHINES)
+  .filter(m=>m.machine_kind!=='asic').map(m=>`<option value="${m.id}">${wdEsc(m.name)}</option>`).join('');
+const agentPost=async(url,body)=>{
+  try{
+    const r=await fetch(url,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+    if(r.status===401){location.href='/';return null;}
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.ok===false){toast('Refus : '+(typeof d.detail==='string'?d.detail:d.error||('HTTP '+r.status)),'err');return null;}
+    return d;
+  }catch(e){toast('Erreur réseau','err');return null;}
+};
+const loadAgents=async()=>{
+  let d=null;
+  try{d=await api('/api/agents');}catch(e){return;}
+  if(!d||!Array.isArray(d.agents))return;
+  AGENTS=d.agents;AGENT_SERVER=d.server;AGENT_SHA=d.bundle_sha256;
+  const warn=$('#agentState');
+  warn.style.display=d.server.listening?'none':'';
+  warn.textContent=d.server.listening?'':'Fossor ne reçoit pas les agents : '+d.server.error;
+  $('#agentTable').style.display=AGENTS.length?'':'none';
+  $('#agentBody').innerHTML=AGENTS.map(a=>{
+    const pending=a.status==='pending';
+    const name=pending?a.hostname:((MACHINES[a.machine_id]||{}).name||('#'+a.machine_id));
+    const state=pending?`<span class="chip both">à approuver</span> code <b class="mono" style="color:var(--txt)">${wdEsc(a.code||'—')}</b>`
+      :a.silent?'<span class="chip miner">silencieux</span>'
+      :a.last_report_at?'<span class="chip on">actif</span>':'<span class="chip off">en attente du 1er relevé</span>';
+    const actions=pending
+      ?`<select id="agentPick-${a.id}" title="Machine à rattacher">${machineOptions('Nouvelle machine')}</select>
+        <button class="btn sm" onclick="approveAgent(${a.id})">Approuver</button>
+        <button class="btn sm danger" onclick="revokeAgent(${a.id})">Refuser</button>`
+      :`<button class="btn sm outline" onclick="detectAgent(${a.id})" title="Joindre la détection du matériel au prochain relevé">🔍 Détecter</button>
+        ${(MACHINES[a.machine_id]||{}).auth_type!=='provision_pending'?`<button class="btn sm outline" onclick="uninstallAgent(${a.machine_id})">Désinstaller</button>`:''}
+        <button class="btn sm danger" onclick="revokeAgent(${a.id})">Révoquer</button>`;
+    return `<tr data-agent="${a.id}"><td><b>${wdEsc(name)}</b></td><td class="mono">${wdEsc(a.address)}</td>
+      <td class="mono">${wdEsc(a.version)}${a.outdated?' <span class="chip both">à mettre à jour</span>':''}</td>
+      <td class="mono">${a.last_report_at?new Date(a.last_report_at).toLocaleString('fr-FR'):'—'}</td>
+      <td>${state}</td><td><div class="actions" style="margin:0;flex-wrap:wrap">${actions}</div></td></tr>`;
+  }).join('');
+};
+const approveAgent=async(id)=>{
+  const a=AGENTS.find(x=>x.id===id),pick=$('#agentPick-'+id).value;
+  if(!confirm(`Le code affiché sur la machine est-il bien ${a.code} ?\n\nS'il est différent, annulez.`))return;
+  const d=await agentPost('/api/agents/'+id+'/approve',pick?{machine_id:Number(pick)}:{});
+  if(d){toast('Agent approuvé : '+d.machine);loadMachines();}
+};
+const revokeAgent=async(id)=>{
+  if(!confirm('Refuser les relevés de cet agent ? Il faudra le réinstaller pour le réactiver.'))return;
+  if(await agentPost('/api/agents/'+id+'/revoke')){toast('Agent révoqué');loadMachines();}
+};
+const detectAgent=async(id)=>{
+  if(await agentPost('/api/agents/'+id+'/detect'))toast('Détection demandée, résultat dans deux minutes au plus');
+};
+const uninstallAgent=async(machineId)=>{
+  if(!confirm("Désinstaller l'agent ? Les relevés reprendront en SSH."))return;
+  if(await agentPost('/api/agents/machines/'+machineId+'/uninstall')){toast('Agent désinstallé');loadMachines();}
+};
+const installAgent=async(id,btn)=>{
+  const server=prompt("Adresse de Fossor, vue de la machine :",$('#agentServer').value||location.hostname);
+  if(!server)return;
+  const label=btn.textContent;btn.disabled=true;btn.textContent='⏳ Installation…';
+  const d=await agentPost('/api/agents/machines/'+id+'/install',{server:server.trim()});
+  btn.disabled=false;btn.textContent=label;
+  if(!d)return;
+  toast(d.first_report?'Agent installé, premier relevé reçu':'Agent installé, mais aucun relevé reçu : vérifiez que la machine joint Fossor sur le port '+AGENT_SERVER.port,d.first_report?'ok':'err');
+  loadMachines();
+};
+const showAgentCommand=(token)=>{
+  const host=$('#agentServer').value.trim();
+  if(!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(host)){toast('Adresse invalide','err');return;}
+  const port=AGENT_SERVER.port,file='fossor-agent.pyz';
+  // L'empreinte vérifie le fichier : le certificat, auto-signé, ne le peut pas.
+  $('#agentCommand').textContent=
+    `curl -fsSk -o ${file} https://${host}:${port}/agent/${file} \\\n`+
+    `  && echo "${AGENT_SHA}  ${file}" | sha256sum -c \\\n`+
+    `  && sudo python3 ${file} install --server ${host} --port ${port}${token?` \\\n     --token ${token}`:''}`;
+  $('#agentCommand').style.display='';
+};
+$('#agentAddBtn').onclick=()=>{
+  const box=$('#agentHelp');
+  box.style.display=box.style.display==='none'?'':'none';
+  if(!$('#agentServer').value)$('#agentServer').value=location.hostname;
+  $('#agentTarget').innerHTML=machineOptions('Nouvelle machine');
+};
+$('#agentTokenBtn').onclick=async()=>{
+  const pick=$('#agentTarget').value;
+  const d=await agentPost('/api/agents/token',pick?{machine_id:Number(pick)}:{});
+  if(d)showAgentCommand(d.token);
+};
+$('#agentPlainBtn').onclick=()=>showAgentCommand('');
 const detectMachine=async(id,btn)=>{
   const original=btn.textContent;
   btn.disabled=true;btn.textContent='⏳ Détection…';

@@ -282,6 +282,38 @@ class MachineStatus(Base):
     profiles_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class Agent(Base):
+    """Agent installé sur une machine : il pousse les relevés vers Fossor."""
+
+    __tablename__ = "agents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str] = mapped_column(String(32), unique=True)
+    # Empreinte du secret seulement : la base ne permet pas d'imiter un agent.
+    secret_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(10), default="pending")  # pending / approved / revoked
+    machine_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Déclarés par la machine, donc à ne jamais croire : proposés à l'approbation.
+    hostname: Mapped[str] = mapped_column(String(100), default="")
+    address: Mapped[str] = mapped_column(String(64), default="")
+    os_kind: Mapped[str] = mapped_column(String(20), default="other")
+    version: Mapped[str] = mapped_column(String(40), default="")
+    want_detect: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[str] = mapped_column(String(40), default=lambda: datetime.now(timezone.utc).isoformat())
+    approved_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_report_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class AgentToken(Base):
+    """Jeton d'installation à usage unique ; seul son condensat est gardé."""
+
+    __tablename__ = "agent_tokens"
+
+    token_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[str] = mapped_column(String(40))
+    machine_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
 class RawCollection(Base):
     """Last raw ``collect_stats`` output of a machine, masked (§4.7 bis).
 
