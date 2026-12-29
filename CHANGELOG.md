@@ -1,6 +1,6 @@
 # Changelog
 
-## À venir
+## 2026.12.005 — 2026-12-29
 
 ### Agent sur les machines : relevés en push
 
