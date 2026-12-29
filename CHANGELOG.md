@@ -1,10 +1,10 @@
 # Changelog
 
-## Non publié
+## 2026.12.004 — 2026-12-29
+
+### Machines SSH hors ligne à tort
 
 - **Machines SSH vues hors ligne à tort** (`app/ssh_client.py`) : asyncssh 2.25 lit la clé d'hôte ed25519 là où les versions précédentes lisaient la clé RSA, d'où un refus « Empreinte changée » sur une machine inchangée. Fossor demande maintenant la clé du type épinglé. Une clé différente reste refusée et journalisée.
-
-## 2026.12.004 — 2026-12-26
 
 ### Grille d'évaluation des tokens
 
